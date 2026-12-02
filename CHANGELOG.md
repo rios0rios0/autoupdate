@@ -22,6 +22,12 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-02
+
+### Changed
+
+- changed the Go modules `github.com/rios0rios0/gitforge/v4` from `v4.9.0` to `v4.9.1` and `gitlab.com/gitlab-org/api/client-go/v3` from `v3.56.1` to `v3.59.0`
+
 ## [1.6.0] - 2026-11-25
 
 ### Added
