@@ -553,7 +553,9 @@ func writePythonUpgradeCommands(sb *strings.Builder, params upgradeParams) {
 	// view of the PDM lock file, so running both would leave the lock stale
 	// while still producing the local-install artefacts pip leaves behind.
 	if params.Project.UsesPDM() {
+		writePDMInterpreterSnapshot(sb)
 		writePDMUpgradeCommands(sb, params.AllowMajorUpdates)
+		writePDMInterpreterRestore(sb)
 		sb.WriteString("deactivate 2>/dev/null || true\n")
 		sb.WriteString("rm -rf \"$VENV_DIR\"\n\n")
 		return
@@ -671,6 +673,55 @@ func writePDMUpgradeCommands(sb *strings.Builder, allowMajorUpdates bool) {
 	fmt.Fprintf(sb, "pdm update --update-all --no-sync -G :all%s 2>&1 \\\n", unconstrained)
 	fmt.Fprintf(sb, "    || pdm update --update-all --no-sync%s 2>&1 \\\n", unconstrained)
 	sb.WriteString("    || echo \"WARNING: pdm update had some errors (continuing anyway)\"\n\n")
+}
+
+// writePDMInterpreterSnapshot records `.pdm-python` as the repository has it before PDM
+// runs, and [writePDMInterpreterRestore] puts it back afterwards.
+//
+// `.pdm-python` is where PDM saves the interpreter it picked for a project, and PDM's own
+// documentation says it is not to be committed. PDM writes it whenever it picks one
+// itself. When the interpreter this script activated does not satisfy the project's
+// `requires-python` -- a project pinning an older minor, such as `==3.11.*`, on a runner
+// whose `python3` is newer -- PDM creates a virtual environment inside the project and
+// points the file at it: a path into this run's clone, which no other machine has and
+// `git add -A` would commit. What the file says depends on the machine running the
+// upgrade, never on the project.
+//
+// The file is copied rather than only checked for. A repository that already tracks it
+// would otherwise have it rewritten with a new temporary path on every run, which alone
+// is enough to open a pull request. Only a regular file is copied; anything else at that
+// path is left exactly as it is.
+func writePDMInterpreterSnapshot(sb *strings.Builder) {
+	sb.WriteString("# Record .pdm-python, PDM's record of the interpreter it picked, as the repository has it.\n")
+	sb.WriteString("PDM_PYTHON_EXISTED=false\n")
+	sb.WriteString("PDM_PYTHON_SNAPSHOT=\"\"\n")
+	sb.WriteString("if [ -e \".pdm-python\" ] || [ -L \".pdm-python\" ]; then\n")
+	sb.WriteString("    PDM_PYTHON_EXISTED=true\n")
+	sb.WriteString("    if [ -f \".pdm-python\" ]; then\n")
+	sb.WriteString("        PDM_PYTHON_SNAPSHOT=$(mktemp)\n")
+	sb.WriteString("        cp \".pdm-python\" \"$PDM_PYTHON_SNAPSHOT\"\n")
+	sb.WriteString("    fi\n")
+	sb.WriteString("fi\n\n")
+}
+
+// writePDMInterpreterRestore leaves `.pdm-python` byte for byte as
+// [writePDMInterpreterSnapshot] found it: the recorded contents are written back, and a
+// file the upgrade created is removed. A file that existed is never removed, so a
+// developer's own selection survives `autoupdate .` too.
+func writePDMInterpreterRestore(sb *strings.Builder) {
+	sb.WriteString("# Leave .pdm-python as it was: what PDM wrote names an interpreter on this machine only.\n")
+	sb.WriteString("if [ -n \"$PDM_PYTHON_SNAPSHOT\" ]; then\n")
+	sb.WriteString("    if ! cmp -s \"$PDM_PYTHON_SNAPSHOT\" \".pdm-python\"; then\n")
+	sb.WriteString("        echo \"Restoring .pdm-python, which PDM rewrote during the upgrade\"\n")
+	sb.WriteString("    fi\n")
+	sb.WriteString("    cat \"$PDM_PYTHON_SNAPSHOT\" > \".pdm-python\"\n")
+	sb.WriteString("    rm -f \"$PDM_PYTHON_SNAPSHOT\"\n")
+	sb.WriteString(
+		"elif [ \"$PDM_PYTHON_EXISTED\" = \"false\" ] && { [ -e \".pdm-python\" ] || [ -L \".pdm-python\" ]; }; then\n",
+	)
+	sb.WriteString("    echo \"Removing .pdm-python, which PDM created during the upgrade\"\n")
+	sb.WriteString("    rm -f \".pdm-python\"\n")
+	sb.WriteString("fi\n\n")
 }
 
 // writeEggInfoGitignore appends the setuptools build-metadata pattern to

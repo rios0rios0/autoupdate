@@ -135,6 +135,16 @@ func WriteManifestRestore(sb *strings.Builder) {
 	writeManifestRestore(sb)
 }
 
+// WritePDMInterpreterSnapshot is exported for testing.
+func WritePDMInterpreterSnapshot(sb *strings.Builder) {
+	writePDMInterpreterSnapshot(sb)
+}
+
+// WritePDMInterpreterRestore is exported for testing.
+func WritePDMInterpreterRestore(sb *strings.Builder) {
+	writePDMInterpreterRestore(sb)
+}
+
 // WriteEggInfoGitignore is exported for testing.
 func WriteEggInfoGitignore(sb *strings.Builder) {
 	writeEggInfoGitignore(sb)

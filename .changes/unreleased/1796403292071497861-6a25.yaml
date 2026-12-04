@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed the Python updater committing `.pdm-python` on a PDM project: when the runner''s interpreter did not satisfy the project''s `requires-python`, PDM created a virtual environment inside the clone and recorded its temporary path in that file, which then landed in the pull request -- and once merged, was rewritten on every run, opening a pull request that changed nothing else. The upgrade now leaves `.pdm-python` byte for byte as the repository had it, removing it when the run created it, so a repository that already commits the file keeps its contents until it is deleted and ignored'
+time: '2026-12-04T16:54:52.071402515Z'
