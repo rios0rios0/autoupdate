@@ -303,7 +303,7 @@ func (u *UpdaterRepository) planUpgrades(
 	opts entities.UpdateOptions,
 ) upgradePlan {
 	resolver := newSourceResolver(provider, repo)
-	images := newImagePlanner(u.registry, opts.ImageRegistries, repo)
+	images := newImagePlanner(u.registry, opts.ImageRegistries, repo, opts.AllowMajorUpdates)
 	sources := make(map[sourceKey]resolvedSource)
 
 	var plan upgradePlan

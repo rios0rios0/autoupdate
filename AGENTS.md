@@ -1031,11 +1031,10 @@ Besides module `?ref=` tags, the Terraform updater moves the images a Terragrunt
 bare name (`scanHCLFile`: `api_image = "api:1.4.0"`). The name is read as a repository of the same
 organization, and its released tags (`releasedTags`, the changelog filter modules use too) are what the
 pin may move to. Nothing in a pull request builds or runs that image -- a plan passes the string along
--- so the reasoning behind "Majors Are Allowed by Default" does not reach it: no check would turn a bad
-pin into a red build, and the first thing to fail is a cluster pulling an image that was never pushed.
-`imagePlanner` (`image_upgrades.go`) therefore settles three things before a pin moves, and
-`planUpgrades` keeps every newer tag it declines (`heldUpgrade`) so the log and the pull request say so
-under **Not applied** (`heldUpgradesSection`). Modules are untouched by all of it.
+-- so no check turns a bad pin into a red build, and the first thing to fail is a cluster pulling an
+image that was never pushed. `imagePlanner` (`image_upgrades.go`) therefore settles where a pin moves,
+and `planUpgrades` keeps every newer tag it declines (`heldUpgrade`) so the log and the pull request say
+so under **Not applied** (`heldUpgradesSection`). Modules are untouched by all of it.
 
 - **The repository that builds the image versions it** (`source_resolution.go`). Taking the first
   repository carrying the name versioned pins by a Helm chart named after the image, whose tags version
@@ -1047,13 +1046,17 @@ under **Not applied** (`heldUpgradesSection`). Modules are untouched by all of i
 - **Only plain dotted versions, newest first by number** (`imageCandidates`). A pin that is not
   `^v?N(.N)*$` is not moved, and only such tags are candidates, so a pre-release, `-alpine` or
   `latest` never replaces a pin. The candidates are re-ordered here with `support.IsNewerVersion`:
-  gitforge falls back to a string sort once a tag is not semver, which is how `0.26.0.5` came out ahead
-  of `0.0.10`, and the terraform comparator's string fallback then accepted it.
-- **A pin stays on its version line** (`sameVersionLine`): as many parts as the pin, and the same
-  major. `0.0.4` to `0.26.0.5` is an image that switched to an upstream version with a build number
-  appended -- a rollout to plan, not a bump. This holds whatever `allow_major_updates` says, for the
-  reason above; the walk passes over such a tag and the pin still moves along its own line. A 0.x minor
-  stays on the line on purpose: services released as `0.7.0`, `0.8.0`, ... would otherwise never move.
+  gitforge falls back to a string sort once a tag is not semver, which is how `0.14.0.3` came out ahead
+  of `0.1.10`, and the terraform comparator's string fallback then accepted it.
+- **A major is `allow_major_updates`' question** (`support.SameMajor`, asked only when the key is off),
+  as it is for every other updater: the walk then passes over a tag on a newer major, holds it with
+  `heldMajor`, and the pin still moves within its own major. A tag written with more or fewer parts
+  than the pin is an ordinary candidate. A hold on the pin's "version line" -- the same number of parts
+  and the same major, whatever the key said -- shipped once and was taken out again: an image that
+  starts appending a build number to the upstream version it follows publishes every later release
+  with one part more, so the hold cut such a pin off from all of them, and pull requests that had
+  carried those pins for months silently stopped. Whether a tag's image was ever pushed is the
+  registry check's question below, not the tag's shape.
 - **The tag is in every registry the file pulls from, when the operator names them**
   (`image_registries`, `entities.ImageRegistryRule`). A rule covers files by repository (the
   `exclude_repos` matcher) and path (a `**`-aware glob, `matchPathGlob`); every rule covering a file

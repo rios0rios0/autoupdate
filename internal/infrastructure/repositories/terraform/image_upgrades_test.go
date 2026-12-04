@@ -73,13 +73,13 @@ func TestImageCandidates(t *testing.T) {
 		t.Parallel()
 
 		// given -- the order a provider sorts these into once one of them is not semver
-		tags := []string{"0.26.0.5", "0.26.0.4", "0.0.4", "0.0.3", "0.0.10"}
+		tags := []string{"0.14.0.3", "0.14.0.2", "0.1.4", "0.1.3", "0.1.10"}
 
 		// when
-		candidates := terraform.ImageCandidates("0.0.4", tags)
+		candidates := terraform.ImageCandidates("0.1.4", tags)
 
 		// then
-		assert.Equal(t, []string{"0.26.0.5", "0.26.0.4", "0.0.10"}, candidates)
+		assert.Equal(t, []string{"0.14.0.3", "0.14.0.2", "0.1.10"}, candidates)
 	})
 
 	t.Run("should never offer a pre-release, a suffixed tag or a word", func(t *testing.T) {
@@ -106,87 +106,102 @@ func TestImageCandidates(t *testing.T) {
 	})
 }
 
-func TestSameVersionLine(t *testing.T) {
-	t.Parallel()
-
-	cases := []struct {
-		name      string
-		current   string
-		candidate string
-		same      bool
-	}{
-		{"should keep a patch on the line", "0.0.4", "0.0.5", true},
-		{"should keep a minor of a 0.x image on the line", "0.7.0", "0.8.0", true},
-		{"should ignore a leading v", "v1.2.3", "1.3.0", true},
-		{"should treat a change in the number of parts as another line", "0.0.4", "0.26.0.4", false},
-		{"should treat a new major as another line", "1.9.0", "2.0.0", false},
-		{"should treat a more precise tag as another line", "1.4", "1.4.1", false},
-	}
-
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			// when
-			same := terraform.SameVersionLine(testCase.current, testCase.candidate)
-
-			// then
-			assert.Equal(t, testCase.same, same)
-		})
-	}
-}
-
 func TestPlanUpgradesForImages(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should hold a jump to another version line and say so", func(t *testing.T) {
+	t.Run("should move a pin to a newer tag written with more parts than the pin", func(t *testing.T) {
 		t.Parallel()
 
-		// given -- an image that switched to upstream versions with a build number appended
+		// given -- an image that started appending a build number to the version it follows
 		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
 			WithRepositories([]entities.Repository{operatorRepo()}).
-			WithTags([]string{"0.26.0.5", "0.26.0.4", "0.0.4", "0.0.3"}).
+			WithTags([]string{"0.14.0.3", "0.14.0.2", "0.1.4", "0.1.3"}).
 			BuildSpy()
 		updater := terraform.NewUpdaterRepositoryForTest(&repositorydoubles.StubImageRegistryRepository{})
 
 		// when
 		upgrades, held := terraform.PlanUpgrades(t.Context(), updater, provider, consumerRepo(),
-			[]terraform.DepWithContent{imageDep("queue-operator", "0.0.4")},
+			[]terraform.DepWithContent{imageDep("queue-operator", "0.1.4")},
 			entities.UpdateOptions{AllowMajorUpdates: true})
 
 		// then
-		assert.Empty(t, upgrades)
-		require.Len(t, held, 1)
-		assert.Equal(t, "0.26.0.5", terraform.HeldCandidate(held[0]))
-		assert.Contains(t, terraform.HeldDescription(held[0]), "another version line")
+		require.Len(t, upgrades, 1)
+		assert.Equal(t, "0.14.0.3", terraform.UpgradeTaskNewVersion(upgrades[0]))
+		assert.Empty(t, held)
 	})
 
-	t.Run("should pass over a tag the registry lacks and report it", func(t *testing.T) {
+	t.Run("should move a pin to a new major when majors are allowed", func(t *testing.T) {
 		t.Parallel()
 
 		// given
 		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{apiRepo()}).
+			WithTags([]string{"2.1.0", "2.0.0", "1.9.0"}).
+			BuildSpy()
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		upgrades, held := terraform.PlanUpgrades(t.Context(), updater, provider, consumerRepo(),
+			[]terraform.DepWithContent{imageDep("api", "1.9.0")},
+			entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.Len(t, upgrades, 1)
+		assert.Equal(t, "2.1.0", terraform.UpgradeTaskNewVersion(upgrades[0]))
+		assert.Empty(t, held)
+	})
+
+	t.Run("should hold a new major when majors are refused and move within the pin's major", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{apiRepo()}).
+			WithTags([]string{"2.1.0", "2.0.0", "1.10.0", "1.9.0"}).
+			BuildSpy()
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		upgrades, held := terraform.PlanUpgrades(t.Context(), updater, provider, consumerRepo(),
+			[]terraform.DepWithContent{imageDep("api", "1.9.0")},
+			entities.UpdateOptions{AllowMajorUpdates: false})
+
+		// then
+		require.Len(t, upgrades, 1)
+		assert.Equal(t, "1.10.0", terraform.UpgradeTaskNewVersion(upgrades[0]))
+		assert.Equal(t, []string{"2.1.0"}, heldCandidates(held))
+		assert.Contains(t, terraform.HeldDescription(held[0]), "`allow_major_updates` is off")
+	})
+
+	t.Run("should pass over a tag the registry lacks for the next one and report it", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- the newest release was tagged, but its image was never pushed
+		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
 			WithRepositories([]entities.Repository{operatorRepo()}).
-			WithTags([]string{"0.26.0.5", "0.26.0.4", "0.0.4"}).
+			WithTags([]string{"0.14.0.3", "0.14.0.2", "0.1.4"}).
 			BuildSpy()
 		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
-			registryHost + "/queue-operator": {"0.0.4", "0.26.0.1", "0.26.0.4"},
+			registryHost + "/queue-operator": {"0.1.4", "0.14.0.1", "0.14.0.2"},
 		}}
 		updater := terraform.NewUpdaterRepositoryForTest(images)
 
 		// when
 		upgrades, held := terraform.PlanUpgrades(t.Context(), updater, provider, consumerRepo(),
-			[]terraform.DepWithContent{imageDep("queue-operator", "0.0.4")},
-			entities.UpdateOptions{ImageRegistries: []entities.ImageRegistryRule{registryRule(registryHost)}})
+			[]terraform.DepWithContent{imageDep("queue-operator", "0.1.4")},
+			entities.UpdateOptions{
+				AllowMajorUpdates: true,
+				ImageRegistries:   []entities.ImageRegistryRule{registryRule(registryHost)},
+			})
 
 		// then
-		assert.Empty(t, upgrades)
-		assert.Equal(t, []string{"0.26.0.5", "0.26.0.4"}, heldCandidates(held))
+		require.Len(t, upgrades, 1)
+		assert.Equal(t, "0.14.0.2", terraform.UpgradeTaskNewVersion(upgrades[0]))
+		assert.Equal(t, []string{"0.14.0.3"}, heldCandidates(held))
 		assert.Contains(t, terraform.HeldDescription(held[0]), "does not hold it")
-		assert.Contains(t, terraform.HeldDescription(held[1]), "another version line")
 	})
 
-	t.Run("should move to the newest tag the registry holds on the pin's line", func(t *testing.T) {
+	t.Run("should move to the newest tag the registry holds", func(t *testing.T) {
 		t.Parallel()
 
 		// given
@@ -450,17 +465,17 @@ func TestGeneratePRDescriptionWithHeld(t *testing.T) {
 	t.Run("should list the newer tags it leaves out and why", func(t *testing.T) {
 		t.Parallel()
 
-		// given
+		// given -- majors refused, and the newest release of the pin's major never pushed
 		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
 			WithRepositories([]entities.Repository{operatorRepo()}).
-			WithTags([]string{"0.26.0.5", "0.26.0.4", "0.0.4"}).
+			WithTags([]string{"2.0.0", "1.3.0", "1.2.0", "1.1.0"}).
 			BuildSpy()
 		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
-			registryHost + "/queue-operator": {"0.0.4", "0.26.0.4"},
+			registryHost + "/queue-operator": {"1.1.0", "1.2.0", "2.0.0"},
 		}}
 		updater := terraform.NewUpdaterRepositoryForTest(images)
 		_, held := terraform.PlanUpgrades(t.Context(), updater, provider, consumerRepo(),
-			[]terraform.DepWithContent{imageDep("queue-operator", "0.0.4")},
+			[]terraform.DepWithContent{imageDep("queue-operator", "1.1.0")},
 			entities.UpdateOptions{ImageRegistries: []entities.ImageRegistryRule{registryRule(registryHost)}})
 
 		// when
@@ -469,8 +484,10 @@ func TestGeneratePRDescriptionWithHeld(t *testing.T) {
 		// then
 		assert.Contains(t, description, "### Not applied")
 		assert.Contains(t, description,
-			"| `queue-operator` | "+leafFile+" | `0.0.4` | `0.26.0.5` | `"+registryHost+"` does not hold it |")
-		assert.Contains(t, description, "| `0.26.0.4` | it is on another version line than `0.0.4`")
+			"| `queue-operator` | "+leafFile+" | `1.1.0` | `2.0.0` | it is a new major version, "+
+				"and `allow_major_updates` is off |")
+		assert.Contains(t, description,
+			"| `queue-operator` | "+leafFile+" | `1.1.0` | `1.3.0` | `"+registryHost+"` does not hold it |")
 	})
 
 	t.Run("should add nothing when no newer tag was left out", func(t *testing.T) {
@@ -487,45 +504,85 @@ func TestGeneratePRDescriptionWithHeld(t *testing.T) {
 func TestApplyUpdatesHoldsImagePins(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should write the upgrade the registry allows and leave the held pin in place", func(t *testing.T) {
+	t.Run("should write the upgrades the registry allows and list the tags it leaves out", func(t *testing.T) {
 		t.Parallel()
 
 		// given
 		repoDir := t.TempDir()
-		leaf := filepath.Join(repoDir, filepath.FromSlash(leafFile))
-		// nosemgrep: go.lang.correctness.permissions.file_permission.incorrect-default-permission
-		require.NoError(t, os.MkdirAll(filepath.Dir(leaf), 0o700))
-		require.NoError(t, os.WriteFile(leaf, []byte(`locals {
+		leaf := writeLeafFile(t, repoDir, `locals {
   api_image       = "api:1.1.0"
-  queue_operator_image = "queue-operator:0.0.4"
+  queue_operator_image = "queue-operator:0.1.4"
 }
-`), 0o600))
-
+`)
 		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
 			WithRepositories([]entities.Repository{apiRepo(), operatorRepo()}).
 			WithTagsByRepository(map[string][]string{
 				entities.RepoKey(apiRepo()):      {"1.3.0", "1.2.0", "1.1.0"},
-				entities.RepoKey(operatorRepo()): {"0.26.0.5", "0.0.4"},
+				entities.RepoKey(operatorRepo()): {"0.14.0.3", "0.14.0.2", "0.1.4"},
 			}).
 			BuildSpy()
 		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
 			registryHost + "/api":            {"1.1.0", "1.2.0"},
-			registryHost + "/queue-operator": {"0.0.4", "0.26.0.5"},
+			registryHost + "/queue-operator": {"0.1.4", "0.14.0.2"},
 		}}
 		updater := terraform.NewUpdaterRepositoryForTest(images)
 
 		// when
 		result, err := updater.ApplyUpdates(t.Context(), repoDir, provider, consumerRepo(), entities.UpdateOptions{
-			ImageRegistries: []entities.ImageRegistryRule{registryRule(registryHost)},
+			AllowMajorUpdates: true,
+			ImageRegistries:   []entities.ImageRegistryRule{registryRule(registryHost)},
 		})
 
 		// then
 		require.NoError(t, err)
-		written, readErr := os.ReadFile(leaf)
-		require.NoError(t, readErr)
-		assert.Contains(t, string(written), `api_image       = "api:1.2.0"`)
-		assert.Contains(t, string(written), `queue_operator_image = "queue-operator:0.0.4"`)
+		written := readLeafFile(t, leaf)
+		assert.Contains(t, written, `api_image       = "api:1.2.0"`)
+		assert.Contains(t, written, `queue_operator_image = "queue-operator:0.14.0.2"`)
 		assert.Contains(t, result.PRDescription, "| `api` | "+leafFile+" | `1.1.0` | `1.3.0` |")
-		assert.Contains(t, result.PRDescription, "| `queue-operator` | "+leafFile+" | `0.0.4` | `0.26.0.5` |")
+		assert.Contains(t, result.PRDescription, "| `queue-operator` | "+leafFile+" | `0.1.4` | `0.14.0.3` |")
 	})
+
+	t.Run("should move a three-part pin to a four-part release when no registry is named", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		leaf := writeLeafFile(t, repoDir, `queue_operator_image = "queue-operator:0.1.4"`+"\n")
+		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{operatorRepo()}).
+			WithTags([]string{"0.14.0.3", "0.1.4"}).
+			BuildSpy()
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		result, err := updater.ApplyUpdates(t.Context(), repoDir, provider, consumerRepo(),
+			entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, `queue_operator_image = "queue-operator:0.14.0.3"`+"\n", readLeafFile(t, leaf))
+		assert.NotContains(t, result.PRDescription, "Not applied")
+	})
+}
+
+// writeLeafFile writes leafFile under repoDir and returns its path.
+func writeLeafFile(t *testing.T, repoDir, content string) string {
+	t.Helper()
+
+	leaf := filepath.Join(repoDir, filepath.FromSlash(leafFile))
+	// nosemgrep: go.lang.correctness.permissions.file_permission.incorrect-default-permission
+	require.NoError(t, os.MkdirAll(filepath.Dir(leaf), 0o700))
+	require.NoError(t, os.WriteFile(leaf, []byte(content), 0o600))
+
+	return leaf
+}
+
+// readLeafFile returns what leaf holds now.
+func readLeafFile(t *testing.T, leaf string) string {
+	t.Helper()
+
+	written, err := os.ReadFile(leaf)
+	require.NoError(t, err)
+
+	return string(written)
 }

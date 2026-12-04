@@ -100,20 +100,20 @@ against the same branch in batch mode.
 The Terraform updater also moves the container images a Terragrunt file pins by bare name, such as
 `api_image = "api:1.4.0"`. The name is read as the repository of the same organization that builds the
 image, and its released tags are the versions the pin may move to. Nothing in the pull request builds or
-runs the image -- a plan only passes the string along -- so three rules keep a pin from naming an image
-that cannot be pulled, or a rollout nobody planned:
+runs the image -- a plan only passes the string along -- so these rules decide where a pin moves:
 
 - **The image's own repository versions it.** A Helm chart is usually named after the image it deploys,
   and its tags version the chart. A repository with a `Chart.yaml` at its root is never an image's
   source; when several repositories remain, the one with a `Dockerfile` or `Containerfile` at its root is
   taken, and when that does not settle it either, the pin is left alone.
-- **A jump to another version line is not applied.** A tag on another major, or written with a different
-  number of parts -- `0.0.4` to `0.26.0.5`, an image that started following upstream releases with a
-  build number appended -- is a rollout to plan, whatever `allow_major_updates` says. The pin moves along
-  its own line instead, and the pull request lists the newer tag under **Not applied**. Only a plain
-  dotted version is a pin or a candidate: a pre-release, `-alpine` or `latest` is left as it is.
+- **A new major follows `allow_major_updates`.** It is taken unless a layer turns that key off; then the
+  pin moves within its own major, and the pull request lists the newer tag under **Not applied**. A tag
+  written with more or fewer parts than the pin -- `0.1.4` to `0.14.0.3`, an image that started appending
+  a build number to the upstream version it follows -- is an ordinary candidate. Only a plain dotted
+  version is a pin or a candidate: a pre-release, `-alpine` or `latest` is left as it is.
 - **The tag must be in the registry the file pulls from, when you name it.** A repository's tags say
-  what was released, not what was pushed. With an `image_registries` rule covering the file, a pin only
+  what was released, not what was pushed, so without a rule a pin moves to the newest released tag
+  whether or not its image reached a registry. With an `image_registries` rule covering the file, a pin only
   moves to a tag that registry holds: a newer tag it lacks is listed under **Not applied** and the next
   one down is tried. When the file pulls from several registries -- one file holding the pins of two
   environments -- the tag must be in all of them, and when a registry cannot be asked, the pin stays

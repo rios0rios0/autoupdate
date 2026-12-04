@@ -261,11 +261,6 @@ func ImageCandidates(current string, tags []string) []string {
 	return imageCandidates(current, tags)
 }
 
-// SameVersionLine is exported for testing.
-func SameVersionLine(current, candidate string) bool {
-	return sameVersionLine(current, candidate)
-}
-
 // GeneratePRDescriptionWithHeld is exported for testing.
 func GeneratePRDescriptionWithHeld(tasks []upgradeTask, held []heldUpgrade) string {
 	return generatePRDescription(tasks, held)
