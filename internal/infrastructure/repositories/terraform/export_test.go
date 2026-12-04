@@ -23,6 +23,7 @@ type UpgradeTask = upgradeTask
 const (
 	DepKindModule = depKindModule
 	DepKindImage  = depKindImage
+	DepKindChart  = depKindChart
 )
 
 // --- Exported constructors ---
@@ -34,6 +35,7 @@ func NewUpgradeTask(dep entities.Dependency, newVersion, fileContent string, kin
 		newVersion:  newVersion,
 		fileContent: fileContent,
 		kind:        kind,
+		chart:       nil,
 	}
 }
 
@@ -43,6 +45,7 @@ func NewDepWithContent(dep entities.Dependency, content string, kind depKind) De
 		Dependency:  dep,
 		FileContent: content,
 		Kind:        kind,
+		Chart:       nil,
 	}
 }
 
@@ -135,7 +138,7 @@ func GeneratePRTitle(tasks []upgradeTask) string {
 
 // GeneratePRDescription is exported for testing.
 func GeneratePRDescription(tasks []upgradeTask) string {
-	return generatePRDescription(tasks, nil)
+	return generatePRDescription(tasks, nil, nil)
 }
 
 // ApplyUpgrades is exported for testing.
@@ -207,7 +210,7 @@ func CreateUpgradePR(
 	opts entities.UpdateOptions,
 	upgrades []UpgradeTask,
 ) ([]entities.PullRequest, error) {
-	return u.createUpgradePR(ctx, provider, repo, opts, upgradePlan{upgrades: upgrades, held: nil})
+	return u.createUpgradePR(ctx, provider, repo, opts, upgradePlan{upgrades: upgrades, held: nil, heldCharts: nil})
 }
 
 // ResolveTagsForSource is exported for testing.
@@ -230,7 +233,13 @@ type HeldUpgrade = heldUpgrade
 
 // NewUpdaterRepositoryForTest creates an updater that asks registries through registry.
 func NewUpdaterRepositoryForTest(registry repositories.ImageRegistryRepository) *UpdaterRepository {
-	return &UpdaterRepository{registry: registry}
+	return &UpdaterRepository{registry: registry, charts: nil}
+}
+
+// NewUpdaterRepositoryWithChartsForTest creates an updater that asks chart repositories
+// through charts.
+func NewUpdaterRepositoryWithChartsForTest(charts repositories.ChartIndexRepository) *UpdaterRepository {
+	return &UpdaterRepository{registry: nil, charts: charts}
 }
 
 // PlanUpgrades is exported for testing.
@@ -263,10 +272,39 @@ func ImageCandidates(current string, tags []string) []string {
 
 // GeneratePRDescriptionWithHeld is exported for testing.
 func GeneratePRDescriptionWithHeld(tasks []upgradeTask, held []heldUpgrade) string {
-	return generatePRDescription(tasks, held)
+	return generatePRDescription(tasks, held, nil)
 }
 
 // UpgradeTaskImage returns the image or module source an upgradeTask moves.
 func UpgradeTaskImage(t UpgradeTask) string {
 	return t.dep.Source
+}
+
+// NewChartUpgradeTask creates an upgradeTask moving the chart a dependency names, from and to
+// the given application versions, for testing.
+func NewChartUpgradeTask(dep entities.Dependency, newVersion, fromAppVersion, toAppVersion string) UpgradeTask {
+	pin := &chartPin{
+		repository: dep.Source, chart: dep.Name, variable: "", module: "", offset: 0, hold: holdNone, blocked: "",
+	}
+	return upgradeTask{
+		dep:         dep,
+		newVersion:  newVersion,
+		fileContent: "",
+		kind:        depKindChart,
+		chart:       &chartUpgrade{pin: pin, fromAppVersion: fromAppVersion, toAppVersion: toAppVersion},
+	}
+}
+
+// ChooseChartVersion is exported for testing. It returns the version a pin moves to and the
+// newest version, each "" when there is none.
+func ChooseChartVersion(current string, versions []entities.ChartVersion, allowMajor bool) (string, string) {
+	choice := chooseChartVersion(current, versions, allowMajor)
+	chosen, newest := "", ""
+	if choice.chosen != nil {
+		chosen = choice.chosen.Version
+	}
+	if choice.newest != nil {
+		newest = choice.newest.Version
+	}
+	return chosen, newest
 }

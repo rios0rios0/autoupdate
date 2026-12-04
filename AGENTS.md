@@ -52,7 +52,7 @@ Cobra CLI (controllers) -> Commands (domain logic) -> Repositories (ports/adapte
 - **DI registration**: `internal/container.go` registers all layers bottom-up (repos -> entities -> commands -> controllers)
 - **Domain commands**: `internal/domain/commands/` — `LocalCommand` (single repo), `RunCommand` (batch mode), `SelfUpdateCommand`, and `VersionCommand`
 - **Domain ports**: `internal/domain/repositories/` — `UpdaterRepository`, `LocalUpdater`, `BuildLimiter`, `ProviderRepository`, `CredentialResolver` (an alias of gitforge's), `GitCredentialResolver`, `OriginRepository`, `ImageRegistryRepository`, and `SelfUpdateRepository` interfaces
-- **Infrastructure adapters**: `internal/infrastructure/repositories/` — updater implementations per ecosystem, plus `cmdrunner` (shared command execution), `gitlocal` (go-git operations for local and batch modes), `ociregistry` (container registry tag lists through the OCI Distribution API, with the Docker configuration's credentials), and `selfupdate`
+- **Infrastructure adapters**: `internal/infrastructure/repositories/` — updater implementations per ecosystem, plus `cmdrunner` (shared command execution), `gitlocal` (go-git operations for local and batch modes), `ociregistry` (container registry tag lists through the OCI Distribution API, with the Docker configuration's credentials), `helmchart` (the versions a Helm chart repository publishes: an `https://` repository's `index.yaml` or an `oci://` chart's tags, read anonymously and once per run), and `selfupdate`
 - **Support utilities**: `internal/support/` — filesystem helpers (including the shared repository walkers, see below), remote file checker bridging `langforge` with `gitforge`, repo config loader for per-repo opt-out, and the shared changelog writer (see below)
 - **Registries**: `provider_registry.go` (abstract factory for Git providers) and `updater_registry.go` (holds all updater implementations)
 
@@ -476,8 +476,11 @@ bare name covers nothing inside it) and, optionally, the repositories (`exclude_
 - **Who splits.** Only an updater implementing `repositories.PathScoper` can be told to leave files
   alone: `terraform`, `dockerfile` and `pipeline`, which filter the files they walk through
   `opts.PathScope.Filter` before reading them, so planning, rewriting and the changelog entries all
-  see only the files in scope. A package manager upgrades a project at a time, so every other
-  updater runs once, for the main pull request, with the whole repository in reach.
+  see only the files in scope. The one reader outside it is the Terraform chart scan, which reads
+  every `.tf` file for the module calls that decide what a release deploys and still plans only the
+  places in scope (see "Helm Chart Pins in Terraform"). A package manager upgrades a project at a
+  time, so every other updater runs once, for the main pull request, with the whole repository in
+  reach.
 - **Passes.** `planPullRequestPasses` (`internal/domain/commands/pull_request_passes.go`) returns the
   main pass first -- every updater, the scopers given the main scope -- and one pass per entry that
   applies to the repository, holding only the scopers. With no entry applying, or no applicable
@@ -1147,6 +1150,72 @@ the host (`credHelpers`, else `credsStore`) before the `auths` entry. Only a bar
 the lookup is lazy so a public registry never reaches the store, and a credential is only ever looked up
 by, and sent for, its own host. Tests drive it against `httptest.NewTLSServer` and stub the helper runner;
 `TestRunCredentialHelper` runs a real helper script from `PATH`.
+
+### Helm Chart Pins in Terraform
+
+The Terraform updater also moves the chart versions `helm_release` resources pin (`chart_pins.go`,
+`chart_upgrades.go`), as `depKindChart` dependencies of the same plan, pull request and changelog
+(`entities.SubjectHelmChart`) as modules and images. They never reach `sourceResolver` or the provider:
+a chart's versions come from its chart repository, not from the organization's tags.
+
+- **Scan** (`scanChartPins`, `readChartScan`). The `.tf` files are grouped by directory -- a module --
+  and only a directory mentioning `helm_release` or `module` is parsed (`hclsyntax`); a repository with
+  no `helm_release` at all is not parsed. A release is considered when its `repository` is a literal
+  `https://` or `oci://` URL and its `chart` a literal name (`chartNamePattern`) or a `local.<name>` the
+  module sets once to one. Its version is written in the release, or read from a `var.<name>` the module
+  declares once; the places it is written form the release's **chain** (`releaseChain`).
+- **Chains** (`variableChain`, `addCallerSite`). For `var.V` of module M, every `module` block of the
+  repository whose `source` is a local path (`./`, `../`; `localModuleSource`) resolving to M is a call,
+  except one in a directory under a segment named `examples`, `example`, `test`, `tests`, `testdata` or
+  `fixtures` (`inShowcase`, case-sensitive, any depth): an example or a test deploys nothing, so it
+  neither suppresses nor blocks M's default and its own value is never moved -- in a module library M's
+  default is what the deployers outside the repository get.
+  A call passing a literal adds that literal; a call passing `var.W` adds the literal default of `W` in
+  the caller's own directory, and `W` is not followed further (one hop). M's default is added only while
+  something deploys it: no call in the repository, or a call that leaves `V` out -- a default every call
+  overrides never moves, which is the point: the pull request must not claim an upgrade that does not
+  deploy. Any other argument (interpolation, local, conditional, `var.W` without a literal default)
+  **blocks** the chain: none of its places moves, M's default included, and the release is reported
+  under **Not applied** (`chartHeldByCaller`, the reason naming the call's `file:line`) without its
+  repository being read. Every place is its own `chartPin`, keyed by file and byte offset
+  (`chartPinSet`), so a variable several releases read is one pin; a place reached by releases of
+  different charts is left alone, one reached by a blocked chain never moves, and a place whose literal
+  is not exact SemVer (`chartVersionPattern`, a range such as `~> 1.2`) is skipped with a debug line.
+  `FilePath`/`Line` name the file holding the string that moves, and `chartPinFile` labels a variable's
+  default ``(`var.V`)`` and a call's literal ``(`module.name`)``.
+- **Scope.** Every `.tf` file is read, in scope or not, because a call in a file another pull request
+  carries decides what a release deploys; only the places in files `opts.PathScope` includes become
+  dependencies, so each moves in the pull request carrying its file, and a blocked chain is reported by
+  the pull request carrying the release. Module `?ref=` pins and `.hcl` images still read only the files
+  in scope.
+- **Hold** (`holdOn`, `markerHold`). `autoupdate:hold` in a comment after a place, on its line -- or after
+  a line that only reads a variable, such as `version = var.V` or a call's `V = var.W` -- holds every pin
+  of the chain. `autoupdate:hold-major` keeps them on their major (`holdMajor`: majors refused for those
+  pins alone, the newer major reported as `chartHeldOnMajorByComment`, once even when the run refuses
+  majors too); `autoupdate:hold` wins over it, and any other suffix reads as `autoupdate:hold`. A held
+  pin's newer version is still looked up, so the pull request can list it under **Not applied**.
+- **Versions** (`repositories.ChartIndexRepository`, `helmchart.IndexRepository`). An `https://`
+  repository's `index.yaml`: redirects only to HTTPS, at most 64 MiB (the largest public index measured
+  28 MB), and a document without `apiVersion` is not an index. An `oci://` chart's tags through
+  `ociregistry`, `_` read back as the `+` Helm writes it for, with a credential store that holds
+  nothing: the repository being updated names the host, so the operator's registry credentials must
+  never reach it -- the reason `image_registries` is operator-only. The reader is built with the
+  updater, which is built once per run, so its cache -- keyed by index URL or OCI reference,
+  single-flight, failures kept -- is what reads a repository once per run across concurrent
+  repositories. A read whose caller's context ended is forgotten, not kept.
+- **Choice** (`chooseChartVersion`). SemVer precedence only (`support.IsNewerVersion`,
+  `support.AcceptsUpgrade`), never the index's order or `created` dates, which put a fix to an older
+  line first. A pre-release is a candidate only when the pin is one, read by SemVer's hyphen -- this is
+  not a caller of `support.IsPrereleaseVersion`. The version is written as the index spells it, `v` and
+  all. With majors refused, the pin stays on its major and the newest version becomes a `heldChart`.
+- **Rewrite** (`applyChartUpgrades`). By byte offset, before any other rewrite of the file and from its
+  end backwards, so a module `?ref=` or an earlier pin growing longer cannot move a later one; each
+  position is checked against the quoted old version first. Never by string search: two releases of a
+  file can pin the same version.
+- **Pull request.** Chart upgrades are always a table of their own (`chartUpgradesSection`), whatever
+  `maxDetailedUpgrades` folds the modules and images into, with the `appVersion` both releases deploy.
+  Held pins, repositories that could not be read and charts a repository no longer publishes go under
+  **Not applied** (`heldUpgradesSection`), whose image rows are unchanged.
 
 ### Package Manager Selection (Python)
 

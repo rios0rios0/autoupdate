@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/hcl/v2"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
 	"github.com/rios0rios0/autoupdate/internal/domain/repositories"
+	"github.com/rios0rios0/autoupdate/internal/infrastructure/repositories/helmchart"
 	"github.com/rios0rios0/autoupdate/internal/infrastructure/repositories/ociregistry"
 	"github.com/rios0rios0/autoupdate/internal/support"
 	langTerraform "github.com/rios0rios0/langforge/pkg/infrastructure/languages/terraform"
@@ -33,14 +35,33 @@ const (
 	terraformBlockModule = "module"
 )
 
-// depKind distinguishes Terraform module references (in .tf files) from
-// container image references (in .hcl / Terragrunt files).
+// depKind distinguishes Terraform module references (in .tf files), container
+// image references (in .hcl / Terragrunt files) and the chart versions
+// helm_release resources pin (in .tf files).
 type depKind int
 
 const (
 	depKindModule depKind = iota
 	depKindImage
+	depKindChart
 )
+
+// kindDescription is how a kind of dependency is named in a pull request and a changelog.
+type kindDescription struct {
+	// label is the kind in the pull request's summary table.
+	label string
+	// subject is the kind in a changelog statement.
+	subject entities.DependencySubject
+}
+
+// kindDescriptions names every kind of dependency the updater moves.
+//
+//nolint:gochecknoglobals // read-only lookup table
+var kindDescriptions = map[depKind]kindDescription{
+	depKindModule: {label: terraformBlockModule, subject: entities.SubjectTerraformModule},
+	depKindImage:  {label: "image", subject: entities.SubjectContainerImage},
+	depKindChart:  {label: "chart", subject: entities.SubjectHelmChart},
+}
 
 // UpdaterRepository implements repositories.UpdaterRepository for Terraform module dependencies.
 // It reads files via the provider API, detects version refs, and creates PRs
@@ -50,25 +71,34 @@ type UpdaterRepository struct {
 	// files an image_registries rule covers. Nil means no registry can be asked, and a pin
 	// such a rule covers then stays where it is.
 	registry repositories.ImageRegistryRepository
+
+	// charts is asked which versions of a chart its repository publishes, for the chart
+	// versions helm_release resources pin. It is kept for the whole run, so a repository is
+	// read once however many pins and repositories being updated ask for it. Nil means no
+	// chart pin moves.
+	charts repositories.ChartIndexRepository
 }
 
 var _ repositories.PathScoper = (*UpdaterRepository)(nil)
 
 // NewUpdaterRepository creates a new Terraform updater, which asks container registries
-// with the credentials the Docker configuration holds.
+// with the credentials the Docker configuration holds, and chart repositories anonymously.
 func NewUpdaterRepository() repositories.UpdaterRepository {
-	return &UpdaterRepository{registry: ociregistry.NewRegistryRepository()}
+	return &UpdaterRepository{registry: ociregistry.NewRegistryRepository(), charts: helmchart.NewIndexRepository()}
 }
 
-// NewUpdaterRepositoryWithDeps creates a Terraform updater that asks registries through the
-// given client (for testing).
-func NewUpdaterRepositoryWithDeps(registry repositories.ImageRegistryRepository) repositories.UpdaterRepository {
-	return &UpdaterRepository{registry: registry}
+// NewUpdaterRepositoryWithDeps creates a Terraform updater that asks registries and chart
+// repositories through the given clients (for testing).
+func NewUpdaterRepositoryWithDeps(
+	registry repositories.ImageRegistryRepository,
+	charts repositories.ChartIndexRepository,
+) repositories.UpdaterRepository {
+	return &UpdaterRepository{registry: registry, charts: charts}
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
 
-// HonoursPathScope reports that ApplyUpdates reads and rewrites only the .tf and .hcl files
+// HonoursPathScope reports that ApplyUpdates rewrites only the .tf and .hcl files
 // UpdateOptions.PathScope includes.
 func (u *UpdaterRepository) HonoursPathScope() bool { return true }
 
@@ -106,6 +136,7 @@ func (u *UpdaterRepository) CreateUpdatePRs(
 
 	plan := u.planUpgrades(ctx, provider, repo, allDeps, opts)
 	logHeldUpgrades(repo, plan.held)
+	logHeldCharts(repo, plan.heldCharts)
 	if len(plan.upgrades) == 0 {
 		logger.Infof(
 			"[terraform] %s/%s: all Terraform dependencies up to date",
@@ -123,7 +154,7 @@ func (u *UpdaterRepository) CreateUpdatePRs(
 		for _, up := range plan.upgrades {
 			logger.Infof(
 				"[terraform] [DRY RUN] Would upgrade %s: %s -> %s",
-				extractRepoName(up.dep.Source), up.dep.CurrentVer, up.newVersion,
+				dependencyName(up), up.dep.CurrentVer, up.newVersion,
 			)
 		}
 		return []entities.PullRequest{}, nil
@@ -153,6 +184,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 
 	plan := u.planUpgrades(ctx, provider, repo, allDeps, opts)
 	logHeldUpgrades(repo, plan.held)
+	logHeldCharts(repo, plan.heldCharts)
 	upgrades := plan.upgrades
 	if len(upgrades) == 0 {
 		return nil, repositories.ErrNoUpdatesNeeded
@@ -172,36 +204,45 @@ func (u *UpdaterRepository) ApplyUpdates(
 		BranchName:    generateBranchName(upgrades),
 		CommitMessage: generateCommitMessage(upgrades),
 		PRTitle:       generatePRTitle(upgrades),
-		PRDescription: generatePRDescription(upgrades, plan.held),
+		PRDescription: generatePRDescription(upgrades, plan.held, plan.heldCharts),
 	}, nil
 }
 
 // localScanAllDependencies walks the local filesystem for the .tf and .hcl files scope
-// includes and parses them for module and container image dependencies. A file outside the
-// scope is never read, so no upgrade is planned for it and no changelog entry names it.
+// includes and parses them for module, chart and container image dependencies. No upgrade is
+// planned for a file outside the scope, and no changelog entry names it; the chart scan still
+// reads every .tf file, because a module call in a file another pull request carries decides
+// which chart version a release deploys.
 func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entities.PathScope) []depWithContent {
 	var allDeps []depWithContent
+	var tfSources []sourceFile
 
 	tfFiles, err := support.WalkFilesByExtension(repoDir, ".tf")
 	if err != nil {
 		logger.Warnf("[terraform] Failed to walk .tf files: %v", err)
 	}
-	for _, relPath := range scope.Filter(tfFiles) {
+	for _, relPath := range tfFiles {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
 			continue
 		}
 		content := string(data)
+		tfSources = append(tfSources, sourceFile{path: relPath, content: content})
+		if !scope.Includes(relPath) {
+			continue
+		}
 		deps := scanTerraformFile(content, relPath)
 		for _, dep := range deps {
 			allDeps = append(allDeps, depWithContent{
 				Dependency:  dep,
 				FileContent: content,
 				Kind:        depKindModule,
+				Chart:       nil,
 			})
 		}
 	}
+	allDeps = append(allDeps, scanChartPins(tfSources, scope)...)
 
 	hclFiles, hclErr := support.WalkFilesByExtension(repoDir, ".hcl")
 	if hclErr != nil {
@@ -220,6 +261,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 				Dependency:  dep,
 				FileContent: content,
 				Kind:        depKindImage,
+				Chart:       nil,
 			})
 		}
 	}
@@ -227,14 +269,15 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 	return allDeps
 }
 
-// scanAllDependencies lists .tf and .hcl files and parses them for
-// module dependencies (from .tf) and container image references (from .hcl).
+// scanAllDependencies lists .tf and .hcl files and parses them for module and
+// chart dependencies (from .tf) and container image references (from .hcl).
 func (u *UpdaterRepository) scanAllDependencies(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
 	repo entities.Repository,
 ) []depWithContent {
 	var allDeps []depWithContent
+	var tfSources []sourceFile
 
 	// Scan .tf files for Terraform module references
 	tfFiles, err := provider.ListFiles(ctx, repo, ".tf")
@@ -252,15 +295,18 @@ func (u *UpdaterRepository) scanAllDependencies(
 			continue
 		}
 
+		tfSources = append(tfSources, sourceFile{path: f.Path, content: content})
 		deps := scanTerraformFile(content, f.Path)
 		for _, dep := range deps {
 			allDeps = append(allDeps, depWithContent{
 				Dependency:  dep,
 				FileContent: content,
 				Kind:        depKindModule,
+				Chart:       nil,
 			})
 		}
 	}
+	allDeps = append(allDeps, scanChartPins(tfSources, entities.NewPathScope(nil, ""))...)
 
 	// Scan .hcl files for container image references (Terragrunt)
 	hclFiles, hclErr := provider.ListFiles(ctx, repo, ".hcl")
@@ -284,6 +330,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 				Dependency:  dep,
 				FileContent: content,
 				Kind:        depKindImage,
+				Chart:       nil,
 			})
 		}
 	}
@@ -291,17 +338,21 @@ func (u *UpdaterRepository) scanAllDependencies(
 	return allDeps
 }
 
-// upgradePlan is what a scan decided: the pins to move, and the newer image tags left out.
+// upgradePlan is what a scan decided: the pins to move, the newer image tags left out, and
+// the chart pins left where they are.
 type upgradePlan struct {
-	upgrades []upgradeTask
-	held     []heldUpgrade
+	upgrades   []upgradeTask
+	held       []heldUpgrade
+	heldCharts []heldChart
 }
 
 // planUpgrades resolves each dependency's tags and decides which pins move, and where.
 //
 // A module moves to the newest released tag, as it always has. An image pin moves to the
 // newest tag the imagePlanner accepts, and the newer tags it does not accept are kept in the
-// plan so the log and the pull request can say so.
+// plan so the log and the pull request can say so. A chart pin moves to the newest version
+// its repository publishes that the chartPlanner accepts; it never reaches the organization's
+// repositories, whose tags version nothing a chart repository publishes.
 func (u *UpdaterRepository) planUpgrades(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
@@ -311,10 +362,22 @@ func (u *UpdaterRepository) planUpgrades(
 ) upgradePlan {
 	resolver := newSourceResolver(provider, repo)
 	images := newImagePlanner(u.registry, opts.ImageRegistries, repo, opts.AllowMajorUpdates)
+	charts := chartPlanner{index: u.charts, allowMajor: opts.AllowMajorUpdates}
 	sources := make(map[sourceKey]resolvedSource)
 
 	var plan upgradePlan
 	for _, dc := range allDeps {
+		if dc.Kind == depKindChart {
+			task, held := charts.plan(ctx, dc)
+			if held != nil {
+				plan.heldCharts = append(plan.heldCharts, *held)
+			}
+			if task != nil {
+				plan.upgrades = append(plan.upgrades, *task)
+			}
+			continue
+		}
+
 		key := sourceKey{source: dc.Dependency.Source, kind: dc.Kind}
 		resolved, seen := sources[key]
 		if !seen {
@@ -342,6 +405,7 @@ func (u *UpdaterRepository) planUpgrades(
 			newVersion:  newVersion,
 			fileContent: dc.FileContent,
 			kind:        dc.Kind,
+			chart:       nil,
 		})
 	}
 
@@ -386,7 +450,7 @@ func (u *UpdaterRepository) createUpgradePR(
 		LogPrefix:     updaterName,
 		BranchName:    branchName,
 		Title:         generatePRTitle(upgrades),
-		Description:   generatePRDescription(upgrades, plan.held),
+		Description:   generatePRDescription(upgrades, plan.held, plan.heldCharts),
 		CommitMessage: generateCommitMessage(upgrades),
 		Changes:       fileChanges,
 	})
@@ -398,6 +462,8 @@ type depWithContent struct {
 	Dependency  entities.Dependency
 	FileContent string
 	Kind        depKind
+	// Chart is where a chart pin is written and what reads it; nil for any other kind.
+	Chart *chartPin
 }
 
 type upgradeTask struct {
@@ -405,6 +471,8 @@ type upgradeTask struct {
 	newVersion  string
 	fileContent string
 	kind        depKind
+	// chart is what a chart upgrade moves besides the version; nil for any other kind.
+	chart *chartUpgrade
 }
 
 // --- scanning ---
@@ -588,6 +656,15 @@ func removeVersionFromSource(source string) string {
 	return refPattern.ReplaceAllString(source, "")
 }
 
+// dependencyName is how a pull request and a changelog name what an upgrade moves: a chart
+// by its name, a module or an image by the last segment of its source.
+func dependencyName(task upgradeTask) string {
+	if task.kind == depKindChart {
+		return task.dep.Name
+	}
+	return extractRepoName(task.dep.Source)
+}
+
 func extractRepoName(source string) string {
 	parts := strings.Split(source, "/")
 	if len(parts) > 0 {
@@ -640,13 +717,19 @@ func applyUpgrades(tasks []upgradeTask) []entities.FileChange {
 		}
 	}
 
-	// Apply each upgrade to the file content, dispatching by dependency kind
+	// Chart versions are rewritten by position, so before anything else can move them
+	applyChartUpgrades(fileContent, tasks)
+
+	// Apply each other upgrade to the file content, dispatching by dependency kind
 	for _, t := range tasks {
 		content := fileContent[t.dep.FilePath]
-		if t.kind == depKindImage {
+		switch t.kind {
+		case depKindImage:
 			content = applyImageVersionUpgrade(content, t.dep, t.newVersion)
-		} else {
+		case depKindModule:
 			content = applyVersionUpgrade(content, t.dep, t.newVersion)
+		case depKindChart:
+			continue
 		}
 		fileContent[t.dep.FilePath] = content
 	}
@@ -829,7 +912,7 @@ func generateBranchName(tasks []upgradeTask) string {
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			branchSingleFmt,
-			extractRepoName(tasks[0].dep.Source),
+			dependencyName(tasks[0]),
 			tasks[0].newVersion,
 		)
 	}
@@ -840,7 +923,7 @@ func generateCommitMessage(tasks []upgradeTask) string {
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): upgraded `%s` from `%s` to `%s`",
-			extractRepoName(tasks[0].dep.Source),
+			dependencyName(tasks[0]),
 			tasks[0].dep.CurrentVer,
 			tasks[0].newVersion,
 		)
@@ -855,7 +938,7 @@ func generatePRTitle(tasks []upgradeTask) string {
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): updated `%s` to `%s`",
-			extractRepoName(tasks[0].dep.Source),
+			dependencyName(tasks[0]),
 			tasks[0].newVersion,
 		)
 	}
@@ -865,7 +948,7 @@ func generatePRTitle(tasks []upgradeTask) string {
 	)
 }
 
-// appendChangelogEntry records the Terraform module upgrades in the target
+// appendChangelogEntry records the Terraform dependency upgrades in the target
 // repo's changelog and appends the resulting file to the change set. The
 // format -- Keep a Changelog or chlog fragments -- is decided by the shared
 // helper from what the repository itself commits.
@@ -884,13 +967,9 @@ func appendChangelogEntry(
 func changelogEntries(upgrades []upgradeTask) []string {
 	entries := make([]string, 0, len(upgrades))
 	for _, up := range upgrades {
-		label := "Terraform module"
-		if up.kind == depKindImage {
-			label = "container image"
-		}
 		entries = append(entries, fmt.Sprintf(
 			"- changed the %s `%s` from `%s` to `%s`",
-			label, extractRepoName(up.dep.Source), up.dep.CurrentVer, up.newVersion,
+			kindDescriptions[up.kind].subject, dependencyName(up), up.dep.CurrentVer, up.newVersion,
 		))
 	}
 	return entries
@@ -899,17 +978,13 @@ func changelogEntries(upgrades []upgradeTask) []string {
 // dependencyChanges states every upgrade as a dependency change for the
 // changelog writer, which names them several to a line and merges a module the
 // pending section already mentions. A module is named by the last segment of its
-// source, as the per-upgrade statements always named it.
+// source, as the per-upgrade statements always named it, and a chart by its name.
 func dependencyChanges(upgrades []upgradeTask) []entities.DependencyChange {
 	changes := make([]entities.DependencyChange, 0, len(upgrades))
 	for _, up := range upgrades {
-		subject := entities.SubjectTerraformModule
-		if up.kind == depKindImage {
-			subject = entities.SubjectContainerImage
-		}
 		changes = append(changes, entities.DependencyChange{
-			Subject: subject,
-			Name:    extractRepoName(up.dep.Source),
+			Subject: kindDescriptions[up.kind].subject,
+			Name:    dependencyName(up),
 			From:    up.dep.CurrentVer,
 			To:      up.newVersion,
 		})
@@ -917,55 +992,66 @@ func dependencyChanges(upgrades []upgradeTask) []entities.DependencyChange {
 	return changes
 }
 
-// generatePRDescription renders the pull request body: the upgrades, then the newer image
-// tags it leaves out and why.
-func generatePRDescription(tasks []upgradeTask, held []heldUpgrade) string {
+// generatePRDescription renders the pull request body: the upgrades, the chart upgrades with
+// the application each chart deploys, then what it leaves out and why.
+func generatePRDescription(tasks []upgradeTask, held []heldUpgrade, heldCharts []heldChart) string {
 	var sb strings.Builder
 	sb.WriteString("## Summary\n\n")
 
-	if len(tasks) <= maxDetailedUpgrades {
-		sb.WriteString("This PR upgrades the following Terraform dependencies:\n\n")
-		sb.WriteString("| Name | Type | Current Version | New Version | File |\n")
-		sb.WriteString("|------|------|-----------------|-------------|------|\n")
-		for _, t := range tasks {
-			kindLabel := terraformBlockModule
-			if t.kind == depKindImage {
-				kindLabel = "image"
-			}
-			fmt.Fprintf(&sb, "| %s | %s | %s | %s | %s |\n",
-				extractRepoName(t.dep.Source),
-				kindLabel,
-				t.dep.CurrentVer,
-				t.newVersion,
-				t.dep.FilePath)
-		}
-	} else {
-		moduleCount, imageCount := countByKind(tasks)
-		fmt.Fprintf(&sb, "This PR upgrades **%d** Terraform dependencies:\n\n",
-			len(tasks))
-		if moduleCount > 0 {
-			fmt.Fprintf(&sb, "- **%d** module upgrades\n", moduleCount)
-		}
-		if imageCount > 0 {
-			fmt.Fprintf(&sb, "- **%d** container image upgrades\n", imageCount)
-		}
+	others := slices.DeleteFunc(slices.Clone(tasks), func(t upgradeTask) bool { return t.kind == depKindChart })
+	chartIntro := "This PR upgrades the following Helm charts:\n\n"
+	if len(others) > 0 || len(others) == len(tasks) {
+		writeUpgradeSummary(&sb, others)
+		chartIntro = "\n### Helm charts\n\n"
 	}
+	sb.WriteString(chartUpgradesSection(tasks, chartIntro))
 
-	sb.WriteString(heldUpgradesSection(held))
+	sb.WriteString(heldUpgradesSection(held, heldCharts))
 	sb.WriteString("\n---\n")
 	sb.WriteString("*This PR was automatically created by [autoupdate](https://github.com/rios0rios0/autoupdate)*\n")
 	return sb.String()
 }
 
-// countByKind counts how many tasks belong to each depKind.
+// writeUpgradeSummary renders the module and image upgrades: a table when they are few, a
+// count of each kind otherwise.
+func writeUpgradeSummary(sb *strings.Builder, tasks []upgradeTask) {
+	if len(tasks) <= maxDetailedUpgrades {
+		sb.WriteString("This PR upgrades the following Terraform dependencies:\n\n")
+		sb.WriteString("| Name | Type | Current Version | New Version | File |\n")
+		sb.WriteString("|------|------|-----------------|-------------|------|\n")
+		for _, t := range tasks {
+			fmt.Fprintf(sb, "| %s | %s | %s | %s | %s |\n",
+				dependencyName(t),
+				kindDescriptions[t.kind].label,
+				t.dep.CurrentVer,
+				t.newVersion,
+				t.dep.FilePath)
+		}
+		return
+	}
+
+	moduleCount, imageCount := countByKind(tasks)
+	fmt.Fprintf(sb, "This PR upgrades **%d** Terraform dependencies:\n\n", len(tasks))
+	if moduleCount > 0 {
+		fmt.Fprintf(sb, "- **%d** module upgrades\n", moduleCount)
+	}
+	if imageCount > 0 {
+		fmt.Fprintf(sb, "- **%d** container image upgrades\n", imageCount)
+	}
+}
+
+// countByKind counts how many tasks are module upgrades and how many image upgrades. Chart
+// upgrades are counted by neither: they are always listed in a table of their own.
 // Returns (moduleCount, imageCount).
 func countByKind(tasks []upgradeTask) (int, int) {
 	var moduleCount, imageCount int
 	for _, t := range tasks {
-		if t.kind == depKindImage {
-			imageCount++
-		} else {
+		switch t.kind {
+		case depKindModule:
 			moduleCount++
+		case depKindImage:
+			imageCount++
+		case depKindChart:
 		}
 	}
 	return moduleCount, imageCount
