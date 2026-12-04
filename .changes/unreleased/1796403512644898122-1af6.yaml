@@ -1,3 +1,0 @@
-kind: 'Changed'
-body: 'changed the Terraform updater to let `allow_major_updates` decide whether an image pin of a Terragrunt file may cross a major, as it does for every other updater, and to accept a newer tag written with more or fewer parts than the pin (`0.1.4` to `0.14.0.3`): holding a pin on its version line whatever that key said cut an image that started appending a build number to the upstream version it follows off from every later release, so pull requests that had carried those pins stopped. An `image_registries` rule is what keeps a pin from moving to a tag whose image was never pushed'
-time: '2026-12-04T16:58:32.644808876Z'
