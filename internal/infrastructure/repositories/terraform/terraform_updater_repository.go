@@ -52,6 +52,8 @@ type UpdaterRepository struct {
 	registry repositories.ImageRegistryRepository
 }
 
+var _ repositories.PathScoper = (*UpdaterRepository)(nil)
+
 // NewUpdaterRepository creates a new Terraform updater, which asks container registries
 // with the credentials the Docker configuration holds.
 func NewUpdaterRepository() repositories.UpdaterRepository {
@@ -65,6 +67,10 @@ func NewUpdaterRepositoryWithDeps(registry repositories.ImageRegistryRepository)
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
+
+// HonoursPathScope reports that ApplyUpdates reads and rewrites only the .tf and .hcl files
+// UpdateOptions.PathScope includes.
+func (u *UpdaterRepository) HonoursPathScope() bool { return true }
 
 // Detect returns true if the repository contains Terraform marker files (e.g. *.tf, *.hcl).
 func (u *UpdaterRepository) Detect(
@@ -140,7 +146,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	logger.Infof("[terraform] Scanning local clone of %s/%s for Terraform dependencies",
 		repo.Organization, repo.Name)
 
-	allDeps := u.localScanAllDependencies(repoDir)
+	allDeps := u.localScanAllDependencies(repoDir, opts.PathScope)
 	if len(allDeps) == 0 {
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
@@ -170,16 +176,17 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}, nil
 }
 
-// localScanAllDependencies walks the local filesystem for .tf and .hcl files
-// and parses them for module and container image dependencies.
-func (u *UpdaterRepository) localScanAllDependencies(repoDir string) []depWithContent {
+// localScanAllDependencies walks the local filesystem for the .tf and .hcl files scope
+// includes and parses them for module and container image dependencies. A file outside the
+// scope is never read, so no upgrade is planned for it and no changelog entry names it.
+func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entities.PathScope) []depWithContent {
 	var allDeps []depWithContent
 
 	tfFiles, err := support.WalkFilesByExtension(repoDir, ".tf")
 	if err != nil {
 		logger.Warnf("[terraform] Failed to walk .tf files: %v", err)
 	}
-	for _, relPath := range tfFiles {
+	for _, relPath := range scope.Filter(tfFiles) {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
@@ -200,7 +207,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string) []depWithCo
 	if hclErr != nil {
 		logger.Warnf("[terraform] Failed to walk .hcl files: %v", hclErr)
 	}
-	for _, relPath := range hclFiles {
+	for _, relPath := range scope.Filter(hclFiles) {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
@@ -303,7 +310,7 @@ func (u *UpdaterRepository) planUpgrades(
 	opts entities.UpdateOptions,
 ) upgradePlan {
 	resolver := newSourceResolver(provider, repo)
-	images := newImagePlanner(u.registry, opts.ImageRegistries, repo)
+	images := newImagePlanner(u.registry, opts.ImageRegistries, repo, opts.AllowMajorUpdates)
 	sources := make(map[sourceKey]resolvedSource)
 
 	var plan upgradePlan

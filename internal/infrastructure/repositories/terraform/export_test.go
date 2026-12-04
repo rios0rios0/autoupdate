@@ -181,7 +181,7 @@ func UpgradeTaskNewVersion(t UpgradeTask) string {
 
 // LocalScanAllDependencies is exported for testing.
 func LocalScanAllDependencies(u *UpdaterRepository, repoDir string) []DepWithContent {
-	return u.localScanAllDependencies(repoDir)
+	return u.localScanAllDependencies(repoDir, entities.PathScope{})
 }
 
 // DetermineUpgrades is exported for testing.
@@ -259,11 +259,6 @@ func HeldDescription(h HeldUpgrade) string {
 // ImageCandidates is exported for testing.
 func ImageCandidates(current string, tags []string) []string {
 	return imageCandidates(current, tags)
-}
-
-// SameVersionLine is exported for testing.
-func SameVersionLine(current, candidate string) bool {
-	return sameVersionLine(current, candidate)
 }
 
 // GeneratePRDescriptionWithHeld is exported for testing.

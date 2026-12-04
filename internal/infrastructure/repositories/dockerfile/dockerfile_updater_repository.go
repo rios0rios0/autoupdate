@@ -63,12 +63,18 @@ type upgradeTask struct {
 // UpdaterRepository implements repositories.UpdaterRepository for Dockerfile base images.
 type UpdaterRepository struct{}
 
+var _ repositories.PathScoper = (*UpdaterRepository)(nil)
+
 // NewUpdaterRepository creates a new Dockerfile updater.
 func NewUpdaterRepository() repositories.UpdaterRepository {
 	return &UpdaterRepository{}
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
+
+// HonoursPathScope reports that ApplyUpdates reads and rewrites only the Dockerfiles
+// UpdateOptions.PathScope includes.
+func (u *UpdaterRepository) HonoursPathScope() bool { return true }
 
 // Detect returns true if the repository contains Dockerfiles.
 func (u *UpdaterRepository) Detect(
@@ -133,7 +139,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	logger.Infof("[dockerfile] Scanning local clone of %s/%s for Dockerfile base images",
 		repo.Organization, repo.Name)
 
-	allRefs := localScanAllDockerfiles(repoDir)
+	allRefs := localScanAllDockerfiles(repoDir, opts.PathScope)
 	if len(allRefs) == 0 {
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
@@ -161,9 +167,9 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}, nil
 }
 
-// localScanAllDockerfiles walks the local filesystem for Dockerfiles
-// and parses them for base image references.
-func localScanAllDockerfiles(repoDir string) []imageRef {
+// localScanAllDockerfiles walks the local filesystem for the Dockerfiles scope includes
+// and parses them for base image references. A Dockerfile outside the scope is never read.
+func localScanAllDockerfiles(repoDir string, scope entities.PathScope) []imageRef {
 	var allRefs []imageRef
 
 	files, err := support.WalkFilesByPredicate(repoDir, isDockerfilePath)
@@ -172,7 +178,7 @@ func localScanAllDockerfiles(repoDir string) []imageRef {
 		return nil
 	}
 
-	for _, relPath := range files {
+	for _, relPath := range scope.Filter(files) {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[dockerfile] Failed to read %s: %v", relPath, readErr)

@@ -62,6 +62,12 @@ func (b *SpyLocalUpdaterRepositoryBuilder) BuildSpy() *SpyLocalUpdaterRepository
 	}
 }
 
+// BuildPathScopedSpy creates a SpyPathScopedLocalUpdaterRepository: the same spy,
+// declaring that it honours UpdateOptions.PathScope.
+func (b *SpyLocalUpdaterRepositoryBuilder) BuildPathScopedSpy() *SpyPathScopedLocalUpdaterRepository {
+	return &SpyPathScopedLocalUpdaterRepository{SpyLocalUpdaterRepository: b.BuildSpy()}
+}
+
 // Reset clears the builder state, allowing it to be reused.
 func (b *SpyLocalUpdaterRepositoryBuilder) Reset() testkit.Builder {
 	b.BaseBuilder.Reset()

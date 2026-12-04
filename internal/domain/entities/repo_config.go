@@ -70,6 +70,7 @@ var projectLayerKeys = map[string]struct{}{
 	"cleanup_stale_branches":   {},
 	"allow_major_updates":      {},
 	"prepare_major_migrations": {},
+	"separate_pull_requests":   {},
 	"exclude_forks":            {}, "exclude_archived": {},
 }
 

@@ -26,6 +26,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 - **Never Downgrades**: A runtime or SDK pin is only ever rewritten forwards -- a repository tracking a release newer than the one the release feed reports keeps its pin -- see [Version Pins Only Move Forwards](#version-pins-only-move-forwards)
 - **Cronjob-Ready**: Designed to run unattended on a schedule for daily dependency updates
 - **Dry Run Mode**: Preview all changes before creating any PRs
+- **Separate Pull Requests**: Send the upgrades to some files, such as the ones that deploy, to a pull request of their own -- see [Separate Pull Requests](#separate-pull-requests)
 - **Flexible Filtering**: Run against a specific provider, organization, or updater
 
 ## Supported Ecosystems
@@ -100,20 +101,20 @@ against the same branch in batch mode.
 The Terraform updater also moves the container images a Terragrunt file pins by bare name, such as
 `api_image = "api:1.4.0"`. The name is read as the repository of the same organization that builds the
 image, and its released tags are the versions the pin may move to. Nothing in the pull request builds or
-runs the image -- a plan only passes the string along -- so three rules keep a pin from naming an image
-that cannot be pulled, or a rollout nobody planned:
+runs the image -- a plan only passes the string along -- so these rules decide where a pin moves:
 
 - **The image's own repository versions it.** A Helm chart is usually named after the image it deploys,
   and its tags version the chart. A repository with a `Chart.yaml` at its root is never an image's
   source; when several repositories remain, the one with a `Dockerfile` or `Containerfile` at its root is
   taken, and when that does not settle it either, the pin is left alone.
-- **A jump to another version line is not applied.** A tag on another major, or written with a different
-  number of parts -- `0.0.4` to `0.26.0.5`, an image that started following upstream releases with a
-  build number appended -- is a rollout to plan, whatever `allow_major_updates` says. The pin moves along
-  its own line instead, and the pull request lists the newer tag under **Not applied**. Only a plain
-  dotted version is a pin or a candidate: a pre-release, `-alpine` or `latest` is left as it is.
+- **A new major follows `allow_major_updates`.** It is taken unless a layer turns that key off; then the
+  pin moves within its own major, and the pull request lists the newer tag under **Not applied**. A tag
+  written with more or fewer parts than the pin -- `0.1.4` to `0.14.0.3`, an image that started appending
+  a build number to the upstream version it follows -- is an ordinary candidate. Only a plain dotted
+  version is a pin or a candidate: a pre-release, `-alpine` or `latest` is left as it is.
 - **The tag must be in the registry the file pulls from, when you name it.** A repository's tags say
-  what was released, not what was pushed. With an `image_registries` rule covering the file, a pin only
+  what was released, not what was pushed, so without a rule a pin moves to the newest released tag
+  whether or not its image reached a registry. With an `image_registries` rule covering the file, a pin only
   moves to a tag that registry holds: a newer tag it lacks is listed under **Not applied** and the next
   one down is tried. When the file pulls from several registries -- one file holding the pins of two
   environments -- the tag must be in all of them, and when a registry cannot be asked, the pin stays
@@ -250,6 +251,13 @@ image_registries:
     repositories: ['my-org/infrastructure']
     paths: ['environments/prod/**']
 
+# Send the upgrades to some files to a pull request of their own, apart from the
+# rest of the repository's -- see "Separate Pull Requests".
+separate_pull_requests:
+  - name: 'environments'
+    paths: ['environments/**']
+    repositories: ['my-org/infrastructure']
+
 # The updaters section is optional. All 10 updaters (terraform, golang, python,
 # javascript, dart, ruby, java, csharp, pipeline, dockerfile) are enabled by default.
 # The binary ships those defaults; the copy published on `main` is fetched on top of them
@@ -298,6 +306,9 @@ exclude_forks: true     # ...and excludes itself if it is ever forked
 cleanup_stale_branches: false
 allow_major_updates: false   # this one reviews majors by hand
 prepare_major_migrations: false # this one wants notices without migration branches
+separate_pull_requests:      # ...and reviews its deployments apart from its modules
+  - name: 'environments'
+    paths: ['environments/**']
 ```
 
 | Key | Purpose |
@@ -308,6 +319,7 @@ prepare_major_migrations: false # this one wants notices without migration branc
 | `cleanup_stale_branches` | Only `false`, to keep this project's dated branches. An enable here would arrive after `--skip-cleanup` had been applied and would override it |
 | `allow_major_updates` | Either direction. On by default; set `false` to hold this repository on its current major line. Honoured by every updater |
 | `prepare_major_migrations` | Either direction. On by default; set `false` to report Go major migrations without creating their mechanical migration branches |
+| `separate_pull_requests` | Replaces your list for this repository, and `[]` turns the split off. An entry it cannot use is ignored with a warning |
 
 And the keys it may **not** set, which are reported and ignored when a repository tries:
 
@@ -531,6 +543,53 @@ autoupdate run --shard 2/4
 # Verbose logging
 autoupdate run -v
 ```
+
+#### Separate Pull Requests
+
+A run opens one pull request per repository, with every upgrade in it. Some files are better
+reviewed on their own -- the files that deploy, say, apart from the modules they deploy -- and
+`separate_pull_requests` sends the upgrades to them to a pull request of their own:
+
+```yaml
+separate_pull_requests:
+  - name: 'environments'                     # names the branch and the pull request
+    paths: ['environments/**']               # `*` stays in one directory, `**` spans any number
+    repositories: ['my-org/infrastructure']  # optional: right-anchored patterns, as in exclude_repos
+```
+
+The repository then gets two pull requests: one from `chore/autoupdate-YYYY-MM-DD` with the upgrades
+to every other file, and one from `chore/autoupdate-environments-YYYY-MM-DD` with the upgrades under
+`environments/`, its title ending in `in environments`. Every entry that applies to a repository adds
+one more, up to 10.
+
+- **Which upgrades move.** Only the updaters that find the files they rewrite by walking the
+  repository can leave some of them alone: Terraform (module refs and image pins), Dockerfile and
+  the CI/CD pipelines. A package manager upgrades a whole project at a time -- a manifest and the
+  lockfile resolved from it -- so the Go, Python, JavaScript, Dart, Ruby, Java and C# upgrades stay
+  in the main pull request, wherever the project lives. A repository none of the three updaters
+  applies to gets its one pull request, exactly as without the setting.
+- **Patterns match whole paths.** `environments/**` is every file under `environments`;
+  `environments` alone is only a file of that name, and a run that finds it names a directory warns.
+  When two entries match the same file, the first one in the list takes it, so every upgrade goes to
+  exactly one pull request. Before a separate pull request is pushed, the files it would change are
+  checked against its entry (the changelog aside), and it is not opened if one falls outside.
+- **Names** are lowercase letters and digits joined by single `-`, `_` or `.`, at most 40
+  characters, and unique. They become part of a branch name, and Azure DevOps compares branch names
+  without regard to case.
+- **Each pull request stands on its own.** One already open today is left alone while the others
+  are opened, one that fails does not stop the next, and stale-branch cleanup removes yesterday's
+  branches of all of them, as it does the main one's. Auto-complete is decided by the updaters whose
+  upgrades the pull request carries.
+- **The changelog.** Each pull request records its own upgrades. With a Keep a Changelog
+  `CHANGELOG.md`, both add lines to `[Unreleased]`, so the one merged second may need a rebase; a
+  pull request still open is rebuilt from the base by the next run anyway. chlog fragments never
+  conflict.
+- **Where to set it.** Your configuration, or a repository's own `.autoupdate.yaml`, which replaces
+  your list for that repository. An unusable entry in your configuration stops the run, so a typo
+  never quietly folds the upgrades back into one pull request; in a repository's file it is ignored
+  with a warning. Your configuration is read strictly, so a release of AutoUpdate older than this
+  setting refuses it there, while it ignores it in a repository's file and opens one pull request.
+- **Standalone mode** (`autoupdate .`) always opens one pull request.
 
 #### Disk and Memory Footprint
 

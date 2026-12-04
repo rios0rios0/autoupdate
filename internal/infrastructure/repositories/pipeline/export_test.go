@@ -182,9 +182,21 @@ func LocalScanAndDetermineUpgrades(
 	latestVersions map[string]string,
 	allowMajorUpdates bool,
 ) ([]UpgradeTask, map[string]string) {
-	return localScanAndDetermineUpgrades(
-		ctx, repoDir, provider, latestVersions, allowMajorUpdates,
+	return LocalScanAndDetermineUpgradesIn(
+		ctx, repoDir, provider, latestVersions, allowMajorUpdates, entities.PathScope{},
 	)
+}
+
+// LocalScanAndDetermineUpgradesIn is exported for testing: the scan confined to scope.
+func LocalScanAndDetermineUpgradesIn(
+	ctx context.Context,
+	repoDir string,
+	provider repositories.ProviderRepository,
+	latestVersions map[string]string,
+	allowMajorUpdates bool,
+	scope entities.PathScope,
+) ([]UpgradeTask, map[string]string) {
+	return localScanAndDetermineUpgrades(ctx, repoDir, provider, latestVersions, allowMajorUpdates, scope)
 }
 
 // CreateUpgradePR is exported for testing.

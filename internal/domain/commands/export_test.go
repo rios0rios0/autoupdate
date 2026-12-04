@@ -80,6 +80,15 @@ func NewApplicableUpdaterForTest(
 // BuildAggregateBranchName exports buildAggregateBranchName for testing.
 var BuildAggregateBranchName = buildAggregateBranchName //nolint:gochecknoglobals // test export
 
+// BuildSeparateBranchName exports buildSeparateBranchName for testing.
+var BuildSeparateBranchName = buildSeparateBranchName //nolint:gochecknoglobals // test export
+
+// ReturnToBase exports returnToBase for testing.
+var ReturnToBase = returnToBase //nolint:gochecknoglobals // test export
+
+// ErrCloneMoved exports errCloneMoved for testing.
+var ErrCloneMoved = errCloneMoved
+
 // FilterStaleAggregateBranches exports filterStaleAggregateBranches for testing.
 var FilterStaleAggregateBranches = filterStaleAggregateBranches //nolint:gochecknoglobals // test export
 

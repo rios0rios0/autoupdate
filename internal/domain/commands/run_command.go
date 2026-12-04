@@ -433,6 +433,10 @@ type appliedUpdaterResult struct {
 // local updater against a single aggregate branch, producing one signed
 // commit and one pull request that bundles all the changes. Per-updater
 // failure isolation is handled via snapshot commits on BatchGitContext.
+//
+// With separate_pull_requests, the upgrades to some files go to pull requests of
+// their own instead: the same clone assembles each on a branch of its own, one
+// after the other (see pullRequestPass).
 func (it *RunCommand) processLocalUpdaters(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
@@ -441,24 +445,17 @@ func (it *RunCommand) processLocalUpdaters(
 	updaters []applicableUpdater,
 	cache *support.SharedCache,
 ) ([]entities.PullRequest, int) {
+	passes := planPullRequestPasses(settings, repo, updaters, time.Now())
+
 	if allDryRun(updaters) {
-		logAggregateDryRun(updaters, repo)
+		logAggregateDryRun(updaters, repo, passes)
 		return nil, 0
 	}
 
-	// Same-day idempotency: short-circuit before touching git if the aggregate
-	// PR already exists for the target branch on this day.
-	aggregateBranch := buildAggregateBranchName(
-		entities.ResolveAggregateBranchPrefix(settings), time.Now(),
-	)
-
-	exists, checkErr := provider.PullRequestExists(ctx, repo, aggregateBranch)
-	if checkErr != nil {
-		logger.Warnf("[autoupdate] Failed to check existing PRs for %s/%s: %v",
-			repo.Organization, repo.Name, checkErr)
-	} else if exists {
-		logger.Infof("[autoupdate] PR already exists for %s/%s on branch %q, skipping",
-			repo.Organization, repo.Name, aggregateBranch)
+	// Same-day idempotency: short-circuit before touching git if every pull
+	// request this run would open already exists for the target branch on this day.
+	pending, open := pendingPullRequestPasses(ctx, provider, repo, passes)
+	if len(pending) == 0 {
 		return nil, 0
 	}
 
@@ -503,37 +500,25 @@ func (it *RunCommand) processLocalUpdaters(
 	}
 
 	// Drop the dated branches left behind by earlier runs, closing their pull requests,
-	// before today's branch is created. Reaching this point means no pull request exists
-	// for today yet, so nothing is closed without a replacement being opened for it.
+	// before today's branches are created. Reaching this point means a pull request this
+	// run opens does not exist for today yet, so nothing is closed without a replacement
+	// being opened for it; today's whose pull request is open are kept.
 	if entities.CleanupEnabled(settings) {
 		cleanupStaleAggregateBranches(
-			ctx, batchCtx, provider, repo, settings, targetBranch, authMethods,
+			ctx, batchCtx, provider, repo, settings, targetBranch, open, authMethods,
 		)
 	}
 
-	if branchErr := batchCtx.CreateBranchFromDefault(aggregateBranch); branchErr != nil {
-		logger.Errorf("[autoupdate] Failed to create branch %s for %s/%s: %v",
-			aggregateBranch, repo.Organization, repo.Name, branchErr)
-		return nil, 1
-	}
-
-	applied, errorCount := runUpdatersOnBranch(
-		ctx, batchCtx, workspace.ToolingDir(), cache, updaters, provider, repo,
-	)
-	if len(applied) == 0 {
-		logger.Infof("[autoupdate] %s/%s: no updaters produced changes",
-			repo.Organization, repo.Name)
-		return nil, errorCount
-	}
-
-	pr, pushErrs := it.commitPushAndOpenPR(
-		ctx, batchCtx, provider, repo, settings, authMethods,
-		aggregateBranch, applied, updaters,
-	)
-	if pr == nil {
-		return nil, errorCount + pushErrs
-	}
-	return []entities.PullRequest{*pr}, errorCount + pushErrs
+	return it.runPullRequestPasses(ctx, passContext{
+		batchCtx:    batchCtx,
+		workspace:   workspace,
+		cache:       cache,
+		provider:    provider,
+		repo:        repo,
+		settings:    settings,
+		authMethods: authMethods,
+		updaters:    updaters,
+	}, pending)
 }
 
 // applyLocalUpdater runs one updater against the clone, holding the run's shared cache
@@ -687,7 +672,7 @@ func runUpdatersOnBranch(
 
 // commitPushAndOpenPR flattens the snapshot chain back into the worktree,
 // builds the aggregate commit/PR text, signs and pushes the single commit,
-// and opens the consolidated pull request.
+// and opens the consolidated pull request for the pass.
 func (it *RunCommand) commitPushAndOpenPR(
 	ctx context.Context,
 	batchCtx *gitlocal.BatchGitContext,
@@ -695,7 +680,7 @@ func (it *RunCommand) commitPushAndOpenPR(
 	repo entities.Repository,
 	settings *entities.Settings,
 	authMethods []transport.AuthMethod,
-	branchName string,
+	pass pullRequestPass,
 	applied []appliedUpdaterResult,
 	updaters []applicableUpdater,
 ) (*entities.PullRequest, int) {
@@ -705,7 +690,16 @@ func (it *RunCommand) commitPushAndOpenPR(
 		return nil, 1
 	}
 
-	commitMsg := buildAggregateCommitMessage(applied)
+	if pass.entry != nil {
+		if scopeErr := verifySeparatePullRequest(batchCtx, pass); scopeErr != nil {
+			logger.Errorf("[autoupdate] %s/%s: not opening the %s pull request: %v",
+				repo.Organization, repo.Name, pass.label(), scopeErr)
+			return nil, 1
+		}
+	}
+
+	branchName := pass.branch
+	commitMsg := nameSeparatePullRequest(buildAggregateCommitMessage(applied), pass)
 
 	pushed, pushErr := batchCtx.CommitSignedAndPush(branchName, commitMsg, settings, authMethods)
 	if pushErr != nil {
@@ -722,9 +716,13 @@ func (it *RunCommand) commitPushAndOpenPR(
 	pr, createErr := provider.CreatePullRequest(ctx, repo, entities.PullRequestInput{
 		SourceBranch: "refs/heads/" + branchName,
 		TargetBranch: resolveAggregateTargetBranch(repo, updaters),
-		Title:        buildAggregatePRTitle(applied),
-		Description:  buildAggregatePRDescription(applied),
-		AutoComplete: anyAutoComplete(updaters),
+		Title:        nameSeparatePullRequest(buildAggregatePRTitle(applied), pass),
+		Description:  buildPassPRDescription(pass, applied),
+		// The updaters that ran for this pull request decide, not every applicable one:
+		// a separate pull request carries only the upgrades of the updaters that honour a
+		// path scope, so an updater that asked for auto-complete and contributed nothing to
+		// it must not complete it. The main pull request's pass holds every updater.
+		AutoComplete: anyAutoComplete(pass.updaters),
 	})
 	if createErr != nil {
 		logger.Errorf("[autoupdate] Failed to create PR for %s/%s: %v",
@@ -815,6 +813,18 @@ func buildAggregatePRDescription(applied []appliedUpdaterResult) string {
 	return strings.TrimRight(sb.String(), "\n")
 }
 
+// buildPassPRDescription is buildAggregatePRDescription, opened by a note saying
+// which part of the repository the pull request carries when the run split its
+// upgrades into several.
+func buildPassPRDescription(pass pullRequestPass, applied []appliedUpdaterResult) string {
+	description := buildAggregatePRDescription(applied)
+	note := separatePullRequestNote(pass)
+	if note == "" {
+		return description
+	}
+	return note + "\n\n" + description
+}
+
 // resolveAggregateTargetBranch picks the target branch for the aggregate
 // PR. All enabled updaters should agree (they read the same settings); if
 // any one overrides TargetBranch we honor the first non-empty override
@@ -859,8 +869,9 @@ func allDryRun(updaters []applicableUpdater) bool {
 }
 
 // logAggregateDryRun emits the dry-run summary line for an aggregate run
-// where every applicable updater is dry-run.
-func logAggregateDryRun(updaters []applicableUpdater, repo entities.Repository) {
+// where every applicable updater is dry-run, and names the separate pull
+// requests the run would open besides.
+func logAggregateDryRun(updaters []applicableUpdater, repo entities.Repository, passes []pullRequestPass) {
 	names := make([]string, 0, len(updaters))
 	for _, au := range updaters {
 		names = append(names, au.updater.Name())
@@ -869,6 +880,19 @@ func logAggregateDryRun(updaters []applicableUpdater, repo entities.Repository) 
 		"[autoupdate] [DRY RUN] Would apply %d updater(s) to %s/%s: %s",
 		len(updaters), repo.Organization, repo.Name, strings.Join(names, ", "),
 	)
+
+	separate := make([]string, 0, len(passes))
+	for _, pass := range passes {
+		if pass.entry != nil {
+			separate = append(separate, pass.entry.Name)
+		}
+	}
+	if len(separate) > 0 {
+		logger.Infof(
+			"[autoupdate] [DRY RUN] %s/%s: the upgrades to the files of %s would go to pull requests of their own",
+			repo.Organization, repo.Name, strings.Join(separate, ", "),
+		)
+	}
 }
 
 // firstLine returns the first newline-delimited segment of s, or s itself

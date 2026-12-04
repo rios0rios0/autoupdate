@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	logger "github.com/sirupsen/logrus"
@@ -33,8 +32,8 @@ const (
 	heldNotInRegistry heldReason = iota
 	// heldUnverified: a registry the file pulls from could not be asked.
 	heldUnverified
-	// heldVersionLine: the tag is on another version line than the pin.
-	heldVersionLine
+	// heldMajor: the tag is on a newer major, and allow_major_updates is off.
+	heldMajor
 )
 
 // heldUpgrade is a newer tag an image pin was not moved to.
@@ -52,9 +51,8 @@ func (h heldUpgrade) describe() string {
 		return fmt.Sprintf("`%s` does not hold it", h.registry)
 	case heldUnverified:
 		return fmt.Sprintf("`%s` could not be asked whether it holds it", h.registry)
-	case heldVersionLine:
-		return fmt.Sprintf("it is on another version line than `%s`: review it and move the pin by hand",
-			h.dep.CurrentVer)
+	case heldMajor:
+		return "it is a new major version, and `allow_major_updates` is off"
 	}
 	return "it was not applied"
 }
@@ -75,17 +73,22 @@ type registryLookup struct {
 //
 // Nothing in a pull request builds or runs a pinned image -- a Terragrunt plan only passes
 // the string along -- so the checks that make an unattended upgrade safe elsewhere never see
-// it. Two things are therefore settled before a pin moves. When the operator names the
-// registry the file pulls from (image_registries), the tag must be one that registry holds:
-// the repository's tags say what was released, not what was published, and a pin naming an
-// image that was never pushed fails only once a cluster tries to pull it. And the tag must
-// continue the pin's version line, because a jump to another one is a rollout to plan, not a
-// dependency bump, whatever allow_major_updates says.
+// it. When the operator names the registry the file pulls from (image_registries), the tag
+// must therefore be one that registry holds: the repository's tags say what was released,
+// not what was published, and a pin naming an image that was never pushed fails only once a
+// cluster tries to pull it.
+//
+// Whether a pin may cross a major is allow_major_updates' question, as it is for every other
+// updater. A tag written with more or fewer parts than the pin is an ordinary candidate: an
+// image that starts appending a build number to the upstream version it follows publishes
+// its next release that way, and holding the pin back cut such an image off from every
+// later release.
 type imagePlanner struct {
-	client   repositories.ImageRegistryRepository
-	rules    []entities.ImageRegistryRule
-	repo     entities.Repository
-	listings map[registryLookup]registryListing
+	client     repositories.ImageRegistryRepository
+	rules      []entities.ImageRegistryRule
+	repo       entities.Repository
+	allowMajor bool
+	listings   map[registryLookup]registryListing
 }
 
 // newImagePlanner returns a planner for repo's image pins.
@@ -93,12 +96,14 @@ func newImagePlanner(
 	client repositories.ImageRegistryRepository,
 	rules []entities.ImageRegistryRule,
 	repo entities.Repository,
+	allowMajorUpdates bool,
 ) *imagePlanner {
 	return &imagePlanner{
-		client:   client,
-		rules:    rules,
-		repo:     repo,
-		listings: make(map[registryLookup]registryListing),
+		client:     client,
+		rules:      rules,
+		repo:       repo,
+		allowMajor: allowMajorUpdates,
+		listings:   make(map[registryLookup]registryListing),
 	}
 }
 
@@ -106,9 +111,10 @@ func newImagePlanner(
 // moved to, at most one per reason, each the newest of its kind.
 //
 // The candidates are walked newest first. A tag a registry lacks is passed over for the next
-// one, so a release whose image is missing does not hold back the release before it; a tag
-// on another version line is passed over the same way, so the pin still moves along its own
-// line. A registry that cannot be asked ends the walk: no older tag could be verified either.
+// one, so a release whose image is missing does not hold back the release before it; with
+// majors refused, a tag on a newer major is passed over the same way, so the pin still moves
+// within its own major. A registry that cannot be asked ends the walk: no older tag could be
+// verified either.
 func (p *imagePlanner) choose(ctx context.Context, dep entities.Dependency, released []string) (string, []heldUpgrade) {
 	registries := entities.ImageRegistriesFor(p.rules, p.repo, dep.FilePath)
 
@@ -123,6 +129,11 @@ func (p *imagePlanner) choose(ctx context.Context, dep entities.Dependency, rele
 	}
 
 	for _, candidate := range imageCandidates(dep.CurrentVer, released) {
+		if !p.allowMajor && !support.SameMajor(dep.CurrentVer, candidate) {
+			hold(candidate, heldMajor, "")
+			continue
+		}
+
 		verdict := p.verify(ctx, registries, dep.Source, candidate)
 		if verdict.err != nil {
 			hold(candidate, heldUnverified, verdict.registry)
@@ -132,10 +143,6 @@ func (p *imagePlanner) choose(ctx context.Context, dep entities.Dependency, rele
 		}
 		if !verdict.holds {
 			hold(candidate, heldNotInRegistry, verdict.registry)
-			continue
-		}
-		if !sameVersionLine(dep.CurrentVer, candidate) {
-			hold(candidate, heldVersionLine, "")
 			continue
 		}
 		return candidate, held
@@ -193,7 +200,7 @@ func (p *imagePlanner) listing(ctx context.Context, registry, repository string)
 // nothing is.
 //
 // The tags are ordered here rather than trusted in the order they arrive: a provider sorts a
-// list mixing `0.0.4` with `0.26.0.5` as strings once one of them is not semver, and the
+// list mixing `0.1.10` with `0.14.0.3` as strings once one of them is not semver, and the
 // order is what decides which tag is offered first.
 func imageCandidates(current string, tags []string) []string {
 	if !plainVersionPattern.MatchString(current) {
@@ -217,24 +224,6 @@ func imageCandidates(current string, tags []string) []string {
 		return 0
 	})
 	return candidates
-}
-
-// sameVersionLine reports whether candidate continues the pin's version line: written with
-// as many parts as the pin, and on the same major.
-//
-// A change in the number of parts is a change of scheme -- `0.0.4` to `0.26.0.5` is an image
-// that started following an upstream release with a build number appended -- and a change
-// of major is a change of line by definition. Both are rollouts somebody plans, not bumps.
-func sameVersionLine(current, candidate string) bool {
-	currentParts := strings.Split(strings.TrimLeft(current, "vV"), ".")
-	candidateParts := strings.Split(strings.TrimLeft(candidate, "vV"), ".")
-	if len(currentParts) != len(candidateParts) {
-		return false
-	}
-
-	currentMajor, currentErr := strconv.Atoi(currentParts[0])
-	candidateMajor, candidateErr := strconv.Atoi(candidateParts[0])
-	return currentErr == nil && candidateErr == nil && currentMajor == candidateMajor
 }
 
 // logHeldUpgrades reports every newer tag an image pin was not moved to.

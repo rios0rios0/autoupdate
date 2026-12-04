@@ -120,7 +120,7 @@ func TestCleanupStaleAggregateBranchesBehaviour(t *testing.T) {
 		// when
 		commands.CleanupStaleAggregateBranches(
 			context.Background(), batchCtx, spy, entities.Repository{Organization: "org", Name: "repo"},
-			&entities.Settings{}, "main", localAuthMethods(),
+			&entities.Settings{}, "main", nil, localAuthMethods(),
 		)
 
 		// then a pull request was closed for each dated branch, and only those
@@ -153,7 +153,7 @@ func TestCleanupStaleAggregateBranchesBehaviour(t *testing.T) {
 		// when
 		commands.CleanupStaleAggregateBranches(
 			context.Background(), batchCtx, spy, entities.Repository{Organization: "org", Name: "repo"},
-			&entities.Settings{}, "main", localAuthMethods(),
+			&entities.Settings{}, "main", nil, localAuthMethods(),
 		)
 
 		// then the branch is still swept: having no pull request to close is a no-op,
@@ -176,7 +176,7 @@ func TestCleanupStaleAggregateBranchesBehaviour(t *testing.T) {
 		// when
 		commands.CleanupStaleAggregateBranches(
 			context.Background(), batchCtx, spy, entities.Repository{Organization: "org", Name: "repo"},
-			&entities.Settings{}, "main", localAuthMethods(),
+			&entities.Settings{}, "main", nil, localAuthMethods(),
 		)
 
 		// then the branch survives, so the pair stays retryable rather than leaving an
@@ -198,7 +198,7 @@ func TestCleanupStaleAggregateBranchesBehaviour(t *testing.T) {
 		// when
 		commands.CleanupStaleAggregateBranches(
 			context.Background(), batchCtx, spy, entities.Repository{Organization: "org", Name: "repo"},
-			&entities.Settings{}, "main", localAuthMethods(),
+			&entities.Settings{}, "main", nil, localAuthMethods(),
 		)
 
 		// then no pull request is touched and every branch survives
@@ -222,7 +222,7 @@ func TestCleanupStaleAggregateBranchesBehaviour(t *testing.T) {
 		// when
 		commands.CleanupStaleAggregateBranches(
 			context.Background(), batchCtx, spy, entities.Repository{Organization: "org", Name: "repo"},
-			settings, "main", localAuthMethods(),
+			settings, "main", nil, localAuthMethods(),
 		)
 
 		// then only the configured prefix is swept
