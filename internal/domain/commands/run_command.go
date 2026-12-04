@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -504,9 +505,8 @@ func (it *RunCommand) processLocalUpdaters(
 	// run opens does not exist for today yet, so nothing is closed without a replacement
 	// being opened for it; today's whose pull request is open are kept.
 	if entities.CleanupEnabled(settings) {
-		cleanupStaleAggregateBranches(
-			ctx, batchCtx, provider, repo, settings, targetBranch, open, authMethods,
-		)
+		keep := slices.Concat([]string{targetBranch}, open)
+		cleanupStaleAggregateBranches(ctx, batchCtx, provider, repo, settings, keep, authMethods)
 	}
 
 	return it.runPullRequestPasses(ctx, passContext{
