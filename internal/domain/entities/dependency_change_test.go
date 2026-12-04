@@ -167,13 +167,21 @@ func TestParseDependencyEntry(t *testing.T) {
 		t.Parallel()
 
 		// given
-		changes := append(goModules(7),
+		changes := append(
+			goModules(7),
 			entities.DependencyChange{Subject: entities.SubjectGoVersion, From: "1.26.0", To: "1.27.1"},
 			entities.DependencyChange{
 				Subject: entities.SubjectGitHubAction, Name: "actions/checkout", From: "v4", To: "v5",
 			},
 			entities.DependencyChange{
 				Subject: entities.SubjectContainerImage, Name: "redis", From: "7.2-alpine", To: "7.4-alpine",
+			},
+			entities.DependencyChange{Subject: entities.SubjectHelmChart, Name: "argo-cd", From: "7.6.0", To: "7.7.1"},
+			entities.DependencyChange{
+				Subject: entities.SubjectHelmChart,
+				Name:    "cert-manager",
+				From:    "v1.15.0",
+				To:      "v1.16.2",
 			},
 		)
 
@@ -376,6 +384,8 @@ func TestDependencyEntriesSurviveReleaseDeduplication(t *testing.T) {
 			{{Subject: entities.SubjectContainerImage, Name: "nginx", From: "1.25-alpine", To: "1.27-alpine"}},
 			{{Subject: entities.SubjectTerraformModule, Name: "vpc", From: "5.0.0", To: "5.1.0"}},
 			{{Subject: entities.SubjectTerraformModule, Name: "eks", From: "20.0.0", To: "20.1.0"}},
+			{{Subject: entities.SubjectHelmChart, Name: "argo-cd", From: "7.6.0", To: "7.7.1"}},
+			{{Subject: entities.SubjectHelmChart, Name: "cert-manager", From: "v1.15.0", To: "v1.16.2"}},
 			{{Subject: entities.SubjectGitHubAction, Name: "actions/checkout", From: "v4", To: "v5"}},
 			{{Subject: entities.SubjectGitHubAction, Name: "actions/setup-go", From: "v5", To: "v6"}},
 		}

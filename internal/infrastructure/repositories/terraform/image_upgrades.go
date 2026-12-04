@@ -235,21 +235,27 @@ func logHeldUpgrades(repo entities.Repository, held []heldUpgrade) {
 	}
 }
 
-// heldUpgradesSection renders the newer tags this pull request does not apply, or "" when
-// there are none.
-func heldUpgradesSection(held []heldUpgrade) string {
-	if len(held) == 0 {
+// heldUpgradesSection renders the newer image tags this pull request does not apply and the
+// chart pins it leaves where they are, or "" when there are none.
+func heldUpgradesSection(held []heldUpgrade, heldCharts []heldChart) string {
+	if len(held) == 0 && len(heldCharts) == 0 {
 		return ""
 	}
 
 	var sb strings.Builder
 	sb.WriteString("\n### Not applied\n\n")
-	sb.WriteString("These image pins have a newer tag that this pull request leaves out:\n\n")
-	sb.WriteString("| Image | File | In use | Newer tag | Why |\n")
-	sb.WriteString("|-------|------|--------|-----------|-----|\n")
-	for _, h := range held {
-		fmt.Fprintf(&sb, "| `%s` | %s | `%s` | `%s` | %s |\n",
-			h.dep.Source, h.dep.FilePath, h.dep.CurrentVer, h.candidate, h.describe())
+	if len(held) > 0 {
+		sb.WriteString("These image pins have a newer tag that this pull request leaves out:\n\n")
+		sb.WriteString("| Image | File | In use | Newer tag | Why |\n")
+		sb.WriteString("|-------|------|--------|-----------|-----|\n")
+		for _, h := range held {
+			fmt.Fprintf(&sb, "| `%s` | %s | `%s` | `%s` | %s |\n",
+				h.dep.Source, h.dep.FilePath, h.dep.CurrentVer, h.candidate, h.describe())
+		}
 	}
+	if len(held) > 0 && len(heldCharts) > 0 {
+		sb.WriteString("\n")
+	}
+	sb.WriteString(heldChartsTable(heldCharts))
 	return sb.String()
 }

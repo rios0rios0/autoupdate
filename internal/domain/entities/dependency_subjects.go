@@ -40,6 +40,7 @@ const (
 	SubjectNuGetPackage      DependencySubject = "NuGet package"
 	SubjectTerraformModule   DependencySubject = "Terraform module"
 	SubjectContainerImage    DependencySubject = "container image"
+	SubjectHelmChart         DependencySubject = "Helm chart"
 	SubjectDockerBaseImage   DependencySubject = "Docker base image"
 	SubjectPipelineRuntime   DependencySubject = "pipeline runtime"
 	SubjectGitHubAction      DependencySubject = "GitHub Action"
@@ -97,6 +98,7 @@ var dependencySubjects = []subjectDefinition{
 	{subject: SubjectNuGetPackage, plural: "NuGet packages"},
 	{subject: SubjectTerraformModule, plural: "Terraform modules"},
 	{subject: SubjectContainerImage, plural: "container images", key: keyByImageVariant},
+	{subject: SubjectHelmChart, plural: "Helm charts"},
 	{subject: SubjectDockerBaseImage, plural: "Docker base images", key: keyByImageVariant},
 	{subject: SubjectPipelineRuntime, plural: "pipeline runtimes"},
 	{subject: SubjectGitHubAction, plural: "GitHub Actions"},

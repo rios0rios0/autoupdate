@@ -33,7 +33,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 
 | Ecosystem      | Detected by                            | What it does                                                                                                                                                    |
 |----------------|----------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Terraform      | `*.tf`                                 | Detects Git-based module sources with `?ref=` tags, upgrades to latest tag, and moves the container images a Terragrunt `.hcl` file pins by bare name -- see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files) |
+| Terraform      | `*.tf`                                 | Detects Git-based module sources with `?ref=` tags, upgrades to latest tag, moves the container images a Terragrunt `.hcl` file pins by bare name -- see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files) -- and the chart versions `helm_release` resources pin -- see [Helm Chart Pins](#helm-chart-pins) |
 | Go             | `go.mod`                               | Upgrades the Go version in every `go.mod` (root and nested modules), running `go get -u -t ./...` and `go mod tidy` in each                                       |
 | Python         | `pyproject.toml`, `requirements.txt`   | Upgrades through the manager the repository already uses -- PDM or pip -- never migrating it from one to the other                                               |
 | JavaScript     | `package.json`                         | Upgrades with the package manager the lockfile names (`pnpm`, `yarn`, or `npm`) and bumps `.nvmrc`/`.node-version`                                                |
@@ -143,6 +143,122 @@ names for the host (`credHelpers`, else `credsStore`) before reading its `auths`
 asked anonymously first, a credential is looked up only when the registry asks for one, and only the one
 stored for that registry's host is sent -- to the registry, or to the token service it names, which must
 be HTTPS.
+
+## Helm Chart Pins
+
+The Terraform updater also moves the chart versions `helm_release` resources pin, in the same pull
+request as the modules and images. A pin is written in the release, or as the default of the variable it
+reads:
+
+```hcl
+resource "helm_release" "argo_cd" {
+  repository = "https://argoproj.github.io/argo-helm"
+  chart      = "argo-cd"
+  version    = "7.6.0"           # rewritten here
+}
+
+resource "helm_release" "app" {
+  repository = "https://charts.example.com"
+  chart      = local.chart_name  # a local the same module sets to a literal name
+  version    = var.chart_version # rewritten where the same module declares its default
+}
+
+variable "chart_version" {
+  type    = string
+  default = "1.4.0"
+}
+```
+
+The repository must be a literal `https://` or `oci://` URL, and the chart a literal name or a local the
+same module sets to one. The version is written in the release or is the literal default of a variable the
+same module declares. Only that string is rewritten; the rest of the file is left exactly as it is,
+including a comment or description that restates the version.
+
+- **Versions come from the chart's repository.** An `https://` repository is read through its
+  `index.yaml`, following redirects to other HTTPS addresses; an `oci://` one through the tags of the
+  chart's repository in the registry. Each repository is read once per run, however many pins and
+  repositories ask for it, and always anonymously: a repository being updated names the host, so no
+  credential is ever sent to it.
+- **Newest by SemVer precedence, never by date.** The `created` dates of an index, and the order it
+  lists versions in, are ignored: a project maintaining two release lines publishes fixes to the older
+  one after the newer one exists. Only an exact SemVer version, with an optional leading `v`, is a pin or
+  a candidate, so a range such as `~> 1.2` is left alone. A pre-release is a candidate only when the pin
+  is one, and a pin never moves backwards.
+- **Majors follow `allow_major_updates`.** When majors are not allowed, a pin moves within its major and
+  the pull request lists the newer major under **Not applied**; `autoupdate:hold-major` does the same for
+  one pin (see [Holding a Pin](#holding-a-pin)).
+- **The pull request says what the chart deploys.** Each chart is listed with its file and the chart
+  version it moves from and to, next to the application version (`appVersion`) each of those releases
+  deploys, as the index lists them. An OCI registry lists no application version.
+- **What stays is said.** A pin held back by `allow_major_updates` or by a hold comment, a repository
+  that could not be read, a repository that no longer publishes the chart, and a module call the updater
+  cannot follow are listed under **Not applied**.
+
+### Module Calls
+
+When a release reads a variable, the version it deploys is decided by the module blocks of the
+repository that call its module through a local path (a `source` starting with `./` or `../`), other than
+examples and tests (below). Each call is followed one step:
+
+```hcl
+module "app" {
+  source        = "../../modules/app"
+  chart_version = var.app_chart_version # rewritten where this module declares its default
+}
+```
+
+- A call that passes a literal makes that literal a pin, and a call that passes a variable of its own
+  module makes that variable's literal default one; that variable is not followed into the callers of
+  the calling module.
+- The module's own default is a pin only while something deploys it: no call in the repository, or a
+  call that leaves the variable to the module. A default every call overrides is left alone, so the pull
+  request never claims an upgrade that does not deploy.
+- A call that sets the variable any other way (an interpolation, a local, a conditional, a variable
+  without a default) moves nothing of that release: no call, and not the module's default either. The
+  release is listed under **Not applied**, naming the call's file and line.
+- A call in a file under a directory named `examples`, `example`, `test`, `tests`, `testdata` or
+  `fixtures`, at any depth and in that exact case, deploys nothing: it neither keeps the module's default
+  from moving nor stands in its way, and the value it passes is left as it is. In a module library the
+  deployers are outside the repository, and the module's default is exactly what they get.
+- Every place is its own pin, moved by the rules above and listed in its own row, so the table names the
+  value that actually deploys. With [`separate_pull_requests`](#separate-pull-requests), each moves in
+  the pull request that carries its file, and every `.tf` file is read to find the calls.
+
+Values from outside the `.tf` files are not followed: a Terragrunt `inputs` block, a `.tfvars` file, or a
+module call in another repository. When one of them overrides a default the updater moves, the version
+deployed is still the overriding one.
+
+### Holding a Pin
+
+End a pin's line with a comment holding `autoupdate:hold` to keep it where it is, or
+`autoupdate:hold-major` to keep it on its current major while it still takes newer minors and patches,
+as `allow_major_updates: false` would for that pin alone; the newer major is listed under
+**Not applied**:
+
+```hcl
+  version = "7.6.0" # autoupdate:hold -- 8.x needs a data migration first
+  version = "7.6.0" # autoupdate:hold-major -- 8.x ships a new application major
+```
+
+The marker goes on a line that writes the version: the release's `version`, a variable's `default`, or
+the argument a module call passes. A line that only reads a variable, such as the release's
+`version = var.…`, works too. A marker on any of those lines applies to every pin of the release, and
+`autoupdate:hold` wins over `autoupdate:hold-major`. A module call under an examples or tests directory
+is not part of any chain (see [Module Calls](#module-calls)), so a marker on its line holds nothing.
+
+### What Is Left Alone
+
+These are left alone, and never looked up:
+
+- a repository or chart that is computed: `"${var.registry}/charts"`, `var.chart_name`, a plain
+  `http://` repository;
+- a chart kept beside the code (`chart = "${path.module}/chart"`, `chart = "./charts/app"`), or one
+  named without a `repository`;
+- a version set from outside the repository's `.tf` files: a variable without a default that no call
+  sets, one declared in another module, or a value from a Terragrunt `inputs` block or a `.tfvars` file;
+- the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
+  directory passes, which shows or checks the module rather than deploying it;
+- the image tags a release sets beside the chart, in `values` or `set`.
 
 ## Installation
 
@@ -403,7 +519,7 @@ What a line names, per ecosystem, alongside the language's own version pin:
 | Java | the artifacts `pom.xml` declares (Maven); the wrapper version (Gradle) |
 | JavaScript | the packages `package.json` declares, at the versions `package-lock.json`, `pnpm-lock.yaml` or `yarn.lock` (Classic or Berry) resolves |
 | C# | the `PackageReference` / `PackageVersion` versions of every project and `Directory.Packages.props` |
-| Terraform, Dockerfile, pipelines | every module, image, runtime and action the run moved |
+| Terraform, Dockerfile, pipelines | every module, chart, image, runtime and action the run moved |
 
 Both formats work in every ecosystem and in both local and batch mode.
 
