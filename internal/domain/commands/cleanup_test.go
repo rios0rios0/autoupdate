@@ -27,7 +27,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"main"},
 		)
 
 		// then
@@ -52,7 +52,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"main"},
 		)
 
 		// then nothing outside the aggregate prefix is ever touched
@@ -71,11 +71,11 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 			"chore/autoupdate-2026-07-22",
 			"chore/autoupdate-environments-2026-07-22",
 		}
-		open := []string{"chore/autoupdate-2026-07-22"}
+		keep := []string{"main", "chore/autoupdate-2026-07-22"}
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", open,
+			branches, entities.DefaultAggregateBranchPrefix, keep,
 		)
 
 		// then today's other branch goes too: its pull request was never opened, and the
@@ -95,7 +95,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "chore/autoupdate-main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"chore/autoupdate-main"},
 		)
 
 		// then
@@ -113,7 +113,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"main"},
 		)
 
 		// then it is removed, because the run recreates it immediately afterwards
@@ -132,7 +132,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"main"},
 		)
 
 		// then
@@ -150,7 +150,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 		branches := []string{"main", "chore/autoupdate-2026-07-21", "bot/refresh-2026-07-21"}
 
 		// when
-		stale := commands.FilterStaleAggregateBranches(branches, "bot/refresh-", "main", nil)
+		stale := commands.FilterStaleAggregateBranches(branches, "bot/refresh-", []string{"main"})
 
 		// then
 		assert.Equal(t, []string{"bot/refresh-2026-07-21"}, stale)
@@ -164,7 +164,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
+			branches, entities.DefaultAggregateBranchPrefix, []string{"main"},
 		)
 
 		// then
@@ -270,7 +270,7 @@ func TestResolveAggregateBranchPrefix(t *testing.T) {
 		// then creation and cleanup can never look at different branches
 		assert.Equal(t, "bot/refresh-2026-07-23", branch)
 		assert.Equal(t, []string{branch}, commands.FilterStaleAggregateBranches(
-			[]string{"main", branch}, entities.ResolveAggregateBranchPrefix(settings), "main", nil,
+			[]string{"main", branch}, entities.ResolveAggregateBranchPrefix(settings), []string{"main"},
 		))
 	})
 }

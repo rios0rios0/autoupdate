@@ -35,9 +35,9 @@ func closeStalePullRequest(
 }
 
 // filterStaleAggregateBranches returns the aggregate branches autoupdate owns and may
-// safely remove: every branch carrying the aggregate prefix, except the target branch
-// the pull requests are opened against and the branches in open, today's branches whose
-// pull request is open.
+// safely remove: every branch carrying the aggregate prefix, except the branches in
+// keep -- the target branch the pull requests are opened against, and today's branches
+// whose pull request is open.
 //
 // Because the aggregate branch is dated, a run on a new day never reuses the previous
 // day's branch. Left alone, an unattended daily run stacks up one abandoned branch per
@@ -45,17 +45,17 @@ func closeStalePullRequest(
 // the current day is recreated immediately afterwards, so an unmerged one is the residue
 // of a day nobody reviewed rather than work worth keeping.
 //
-// open is what lets one run open several pull requests a day (separate_pull_requests):
-// when only some of today's are open, the run goes on for the others, and must not close
-// the ones it skipped. Today's branch *without* an open pull request is still removed --
-// a push that succeeded before its pull request failed leaves one, the push is not
-// forced, and the pass that recreates it needs it gone.
+// Keeping today's open ones is what lets one run open several pull requests a day
+// (separate_pull_requests): when only some of today's are open, the run goes on for the
+// others, and must not close the ones it skipped. Today's branch *without* an open pull
+// request is still removed -- a push that succeeded before its pull request failed leaves
+// one, the push is not forced, and the pass that recreates it needs it gone.
 //
 // The result is sorted so the cleanup order, and its log output, is deterministic.
-func filterStaleAggregateBranches(branches []string, prefix, targetBranch string, open []string) []string {
+func filterStaleAggregateBranches(branches []string, prefix string, keep []string) []string {
 	stale := make([]string, 0, len(branches))
 	for _, branch := range branches {
-		if branch == targetBranch || slices.Contains(open, branch) {
+		if slices.Contains(keep, branch) {
 			continue
 		}
 		if !strings.HasPrefix(branch, prefix) {
@@ -73,16 +73,16 @@ func filterStaleAggregateBranches(branches []string, prefix, targetBranch string
 //
 // It is best-effort by design: every failure is logged and the remaining branches are
 // still processed. Cleanup is housekeeping that runs ahead of the real work, so it must
-// never stop a repository from being updated. The branches in open, today's whose pull
-// request is open, are left alone (see filterStaleAggregateBranches).
+// never stop a repository from being updated. The branches in keep -- the target branch,
+// and today's whose pull request is open -- are left alone (see
+// filterStaleAggregateBranches).
 func cleanupStaleAggregateBranches(
 	ctx context.Context,
 	batchCtx *gitlocal.BatchGitContext,
 	provider repositories.ProviderRepository,
 	repo entities.Repository,
 	settings *entities.Settings,
-	targetBranch string,
-	open []string,
+	keep []string,
 	authMethods []transport.AuthMethod,
 ) {
 	branches, err := batchCtx.ListRemoteBranches(authMethods)
@@ -93,7 +93,7 @@ func cleanupStaleAggregateBranches(
 	}
 
 	prefix := entities.ResolveAggregateBranchPrefix(settings)
-	stale := filterStaleAggregateBranches(branches, prefix, targetBranch, open)
+	stale := filterStaleAggregateBranches(branches, prefix, keep)
 	if len(stale) == 0 {
 		return
 	}
