@@ -172,7 +172,7 @@ func (it *LocalCommand) rehearseEveryEcosystem(
 		}
 	}
 
-	logAggregateDryRun(others, repo)
+	logAggregateDryRun(others, repo, nil)
 	return nil
 }
 

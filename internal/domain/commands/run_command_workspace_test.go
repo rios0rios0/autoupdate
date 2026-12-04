@@ -158,10 +158,10 @@ func TestRunCommandLeavesNothingBehind(t *testing.T) {
 }
 
 // newLocalRunCommand builds a run command over one repository served from
-// remoteDir and one local updater, and returns the spy recording its pull
+// remoteDir and the given local updaters, and returns the spy recording its pull
 // requests.
 func newLocalRunCommand(
-	remoteDir string, updater domainRepos.UpdaterRepository,
+	remoteDir string, updaters ...domainRepos.UpdaterRepository,
 ) (*commands.RunCommand, *repositorydoubles.SpyProviderRepository) {
 	spy := repositorydoubles.NewSpyProviderRepositoryBuilder().
 		WithProviderName("github").
@@ -181,7 +181,9 @@ func newLocalRunCommand(
 	providerRegistry.RegisterAdapter(forge)
 
 	updaterRegistry := infraRepos.NewUpdaterRegistry()
-	updaterRegistry.Register(updater)
+	for _, updater := range updaters {
+		updaterRegistry.Register(updater)
+	}
 
 	return commands.NewRunCommand(providerRegistry, updaterRegistry), spy
 }

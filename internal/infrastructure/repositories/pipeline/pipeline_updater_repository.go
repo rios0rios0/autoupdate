@@ -107,12 +107,18 @@ var actionUsesPattern = regexp.MustCompile(
 // UpdaterRepository implements repositories.UpdaterRepository for CI/CD pipeline files.
 type UpdaterRepository struct{}
 
+var _ repositories.PathScoper = (*UpdaterRepository)(nil)
+
 // NewUpdaterRepository creates a new pipeline updater.
 func NewUpdaterRepository() repositories.UpdaterRepository {
 	return &UpdaterRepository{}
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
+
+// HonoursPathScope reports that ApplyUpdates reads and rewrites only the pipeline files
+// UpdateOptions.PathScope includes.
+func (u *UpdaterRepository) HonoursPathScope() bool { return true }
 
 // Detect returns true if the repository contains CI/CD pipeline configuration files.
 func (u *UpdaterRepository) Detect(
@@ -185,7 +191,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}
 
 	upgrades, fileContents := localScanAndDetermineUpgrades(
-		ctx, repoDir, provider, latestVersions, opts.AllowMajorUpdates,
+		ctx, repoDir, provider, latestVersions, opts.AllowMajorUpdates, opts.PathScope,
 	)
 	if len(upgrades) == 0 {
 		return nil, repositories.ErrNoUpdatesNeeded
@@ -212,14 +218,16 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}, nil
 }
 
-// localScanAndDetermineUpgrades walks the local filesystem for YAML files,
-// scans them for version references, and returns upgrade tasks plus file contents.
+// localScanAndDetermineUpgrades walks the local filesystem for the YAML files scope
+// includes, scans them for version references, and returns upgrade tasks plus file
+// contents. A file outside the scope is never read.
 func localScanAndDetermineUpgrades(
 	ctx context.Context,
 	repoDir string,
 	provider repositories.ProviderRepository,
 	latestVersions map[string]string,
 	allowMajorUpdates bool,
+	scope entities.PathScope,
 ) ([]upgradeTask, map[string]string) {
 	fileContents := make(map[string]string)
 	var upgrades []upgradeTask
@@ -234,6 +242,7 @@ func localScanAndDetermineUpgrades(
 	}
 	allFiles := yamlFiles
 	allFiles = append(allFiles, ymlFiles...)
+	allFiles = scope.Filter(allFiles)
 
 	tagCache := make(actionTagCache)
 

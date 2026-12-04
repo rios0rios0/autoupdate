@@ -34,6 +34,11 @@ type Settings struct {
 	// check asks the registry with the operator's registry credentials, so which hosts it
 	// talks to is not a repository's to decide. See ImageRegistryRule.
 	ImageRegistries []ImageRegistryRule `yaml:"image_registries"`
+	// SeparatePullRequests sends the upgrades to some of a repository's files to pull requests of
+	// their own, one per entry, leaving them out of the repository's main pull request. Settable from
+	// any layer, a repository's own file included; a layer's list replaces the one below it. See
+	// SeparatePullRequest.
+	SeparatePullRequests []SeparatePullRequest `yaml:"separate_pull_requests"`
 	// Concurrency is how many repositories are processed in parallel within an
 	// organization. Zero (the default) lets the run command pick a sensible
 	// built-in default; 1 forces fully sequential processing. A CLI flag, when
@@ -188,6 +193,10 @@ func ValidateSettings(settings *Settings, batch bool) error {
 	}
 
 	if err := ValidateImageRegistries(settings.ImageRegistries); err != nil {
+		return err
+	}
+
+	if err := ValidateSeparatePullRequests(settings.SeparatePullRequests); err != nil {
 		return err
 	}
 

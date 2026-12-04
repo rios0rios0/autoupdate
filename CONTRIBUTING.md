@@ -68,3 +68,7 @@ reg.Register(npmRepo.NewUpdaterRepository())
    `localUpgradeHandlers` and `prContentGenerators`.
 6. Record dependency changes through `internal/support/changelog.go` — never write `CHANGELOG.md`
    from an updater directly, or the Keep a Changelog and chlog paths will drift apart.
+7. Implement `repositories.PathScoper` only when `ApplyUpdates` finds the files it rewrites by walking
+   the repository, and filter them through `opts.PathScope.Filter` before reading any, so
+   `separate_pull_requests` can split the updater's upgrades. An updater driving a package manager
+   upgrades a whole project at a time and must not implement it.

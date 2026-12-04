@@ -62,7 +62,10 @@ type SpyProviderRepository struct {
 	PRInputs    []entities.PullRequestInput
 
 	// --- PullRequestExists ---
-	PRExistsResult   bool
+	PRExistsResult bool
+	// PRExistsByBranch answers PullRequestExists per source branch, for a test in which a
+	// run opens several pull requests; a branch it does not list gets PRExistsResult.
+	PRExistsByBranch map[string]bool
 	PRExistsErr      error
 	PRExistsBranches []string
 
@@ -166,6 +169,9 @@ func (p *SpyProviderRepository) PullRequestExists(
 	p.mu.Lock()
 	p.PRExistsBranches = append(p.PRExistsBranches, branch)
 	p.mu.Unlock()
+	if exists, ok := p.PRExistsByBranch[branch]; ok {
+		return exists, p.PRExistsErr
+	}
 	return p.PRExistsResult, p.PRExistsErr
 }
 

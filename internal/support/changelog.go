@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"strings"
 	"time"
 
@@ -16,6 +17,28 @@ import (
 // ChangelogFileName is the Keep a Changelog document autoupdate appends to when
 // a repository does not use chlog.
 const ChangelogFileName = "CHANGELOG.md"
+
+// ChangelogPaths returns a predicate telling which repository-relative, slash-separated paths
+// the changelog writers in this package write to in the repository at repoDir: CHANGELOG.md
+// at the root, and, in a chlog repository, the fragments in the unreleased directory its
+// .chlog.yaml names.
+//
+// A batch run that sends some upgrades to a pull request of their own checks what that pull
+// request is about to carry against the files it was given, and every updater records what
+// it changed in the changelog besides.
+func ChangelogPaths(repoDir string) func(filePath string) bool {
+	unreleased := ""
+	if config, isChlog, err := DetectLocalChlog(repoDir); err == nil && isChlog {
+		unreleased = path.Clean(config.UnreleasedPath())
+	}
+
+	return func(filePath string) bool {
+		if filePath == ChangelogFileName {
+			return true
+		}
+		return unreleased != "" && path.Dir(filePath) == unreleased
+	}
+}
 
 // StagedChangelog is a changelog payload staged in a temporary file, waiting to
 // be copied into a cloned repository by a generated upgrade script.

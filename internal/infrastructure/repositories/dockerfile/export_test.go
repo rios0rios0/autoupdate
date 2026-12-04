@@ -101,7 +101,12 @@ func GeneratePRDescription(tasks []UpgradeTask) string {
 
 // LocalScanAllDockerfiles is exported for testing.
 func LocalScanAllDockerfiles(repoDir string) []ImageRefResult {
-	refs := localScanAllDockerfiles(repoDir)
+	return LocalScanAllDockerfilesIn(repoDir, entities.PathScope{})
+}
+
+// LocalScanAllDockerfilesIn is exported for testing: the scan confined to scope.
+func LocalScanAllDockerfilesIn(repoDir string, scope entities.PathScope) []ImageRefResult {
+	refs := localScanAllDockerfiles(repoDir, scope)
 	results := make([]ImageRefResult, len(refs))
 	for i, ref := range refs {
 		results[i] = ImageRefResult{

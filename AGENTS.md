@@ -78,6 +78,10 @@ Cobra CLI (controllers) -> Commands (domain logic) -> Repositories (ports/adapte
    `updaterNameForLanguage` in `internal/domain/commands/local_command.go` when langforge has a
    `Language` for it, and to `localUpgradeHandlers`/`prContentGenerators` only when it gets a
    dedicated local upgrade, as Go, JavaScript, Python and Dart have
+6. Implement `repositories.PathScoper` only when `ApplyUpdates` finds the files it rewrites by
+   walking the tree, and then filter what it walks through `opts.PathScope.Filter` before reading
+   anything (see "Separate Pull Requests (Batch Mode)" below). An updater driving a package
+   manager upgrades a whole project at a time and must not implement it
 
 ### Shared Updater Scaffolding
 
@@ -447,7 +451,67 @@ segments, and must keep doing so — the generated upgrade script discovers modu
 
 ### Stale Branch Cleanup
 
-Because the aggregate branch is dated (`chore/autoupdate-YYYY-MM-DD`), every run on a new day creates a new branch, so unattended runs stack up abandoned branches. `cleanupStaleAggregateBranches` (`internal/domain/commands/cleanup.go`) runs in `processLocalUpdaters` right after the clone and before `CreateBranchFromDefault`: it lists the remote branches, keeps those carrying the aggregate prefix (never the target branch), closes each one's PR via `ForgeProvider.ClosePullRequest`, then deletes the branch through `BatchGitContext.DeleteBranch` (remote **and** local — a leftover local branch would make the branch still look like it exists). It sits after the same-day `PullRequestExists` check, so a PR is never closed without a replacement being opened. It is opt-out: `entities.CleanupEnabled` treats an unset `cleanup_stale_branches` as enabled, and the persistent `--skip-cleanup` flag (applied by `applySkipCleanupFlag` in `controllers/config_helpers.go`) overrides the config per run. `entities.ResolveAggregateBranchPrefix` (`aggregate_branch_prefix`, default `chore/autoupdate-`) feeds both `buildAggregateBranchName` and the cleanup filter so they cannot diverge. Cleanup is best-effort: failures are logged and skipped, never aborting the update run.
+Because the aggregate branch is dated (`chore/autoupdate-YYYY-MM-DD`), every run on a new day creates a new branch, so unattended runs stack up abandoned branches. `cleanupStaleAggregateBranches` (`internal/domain/commands/cleanup.go`) runs in `processLocalUpdaters` right after the clone and before `CreateBranchFromDefault`: it lists the remote branches, keeps those carrying the aggregate prefix (never the target branch), closes each one's PR via `ForgeProvider.ClosePullRequest`, then deletes the branch through `BatchGitContext.DeleteBranch` (remote **and** local — a leftover local branch would make the branch still look like it exists). It sits after the same-day `PullRequestExists` check, so a PR is never closed without a replacement being opened; with `separate_pull_requests` that check is made for every branch the run would open, and today's branches whose pull request is open are passed in as the keep-set (`filterStaleAggregateBranches`'s `open`), while one of today's without an open pull request is deleted and recreated, because the push is not forced. It is opt-out: `entities.CleanupEnabled` treats an unset `cleanup_stale_branches` as enabled, and the persistent `--skip-cleanup` flag (applied by `applySkipCleanupFlag` in `controllers/config_helpers.go`) overrides the config per run. `entities.ResolveAggregateBranchPrefix` (`aggregate_branch_prefix`, default `chore/autoupdate-`) feeds both `buildAggregateBranchName` and the cleanup filter so they cannot diverge. Cleanup is best-effort: failures are logged and skipped, never aborting the update run.
+
+### Separate Pull Requests (Batch Mode)
+
+`separate_pull_requests` (`entities.SeparatePullRequest`, `internal/domain/entities/separate_pull_request.go`)
+sends the upgrades to some of a repository's files to a pull request of their own. An entry names the
+branch (`buildSeparateBranchName`: `<prefix><name>-<YYYY-MM-DD>`), the files (`paths`, matched with
+`matchPathGlob`, the `image_registries` matcher, so a pattern matches a whole path and a directory's
+bare name covers nothing inside it) and, optionally, the repositories (`exclude_repos` patterns).
+
+- **Validation.** `ValidateSeparatePullRequests`: at most `MaxSeparatePullRequests` (10) entries, a
+  name of lowercase letters and digits joined by single `-`, `_` or `.` (Azure DevOps compares branch
+  names case-insensitively) of at most 40 characters, unique names, at least one path, and patterns
+  that parse. The operator's layer is checked in `ValidateSettings`, which fails the run, because a
+  typo that silently matched nothing would fold the upgrades back into one pull request. Nothing
+  validates a restricted layer after it is folded, so `RestrictedConfig.applyTo` checks the entries
+  as it applies them and ignores the key with a warning. The key is in `projectLayerKeys`, and a
+  list replaces the one below it wholesale (`[]` turns the split off).
+- **Scope.** `entities.PathScope` is the part of the repository one pull request carries: a file
+  belongs to the first entry, in configuration order, that covers it, or to the main pull request
+  when none does, so every file belongs to exactly one. Its zero value is the whole repository,
+  which is what local mode and a run without the setting use.
+- **Who splits.** Only an updater implementing `repositories.PathScoper` can be told to leave files
+  alone: `terraform`, `dockerfile` and `pipeline`, which filter the files they walk through
+  `opts.PathScope.Filter` before reading them, so planning, rewriting and the changelog entries all
+  see only the files in scope. A package manager upgrades a project at a time, so every other
+  updater runs once, for the main pull request, with the whole repository in reach.
+- **Passes.** `planPullRequestPasses` (`internal/domain/commands/pull_request_passes.go`) returns the
+  main pass first -- every updater, the scopers given the main scope -- and one pass per entry that
+  applies to the repository, holding only the scopers. With no entry applying, or no applicable
+  updater a `PathScoper`, it returns one pass with the zero scope: the run is exactly the one it
+  was before the setting existed, PR-exists checks included.
+- **Idempotency and cleanup.** `pendingPullRequestPasses` asks `PullRequestExists` for every branch.
+  A pass whose pull request is open is skipped, and its branch joins cleanup's keep-set; the clone
+  is skipped only when every pass's pull request is open.
+- **One clone, one pass after another.** `runPullRequestPasses` runs the passes in the same clone.
+  `CreateBranchFromDefault` branches from HEAD, and a pass that did not open its pull request leaves
+  the clone on its own branch, with its commit or uncommitted upgrades, so before every pass after
+  the first `returnToBase` hard-resets, switches to the default branch, and requires HEAD to be the
+  commit captured right after the clone and the worktree to be clean; otherwise the remaining
+  passes are not assembled. A pass that fails is counted and the next one still runs.
+- **Verification.** `verifySeparatePullRequest` runs after `FlattenToWorktree`, before the commit:
+  every path `BatchGitContext.ChangedPaths` reports (go-git's status: tracked changes and untracked
+  files, never ignored ones) must be in the pass's scope or a changelog path
+  (`support.ChangelogPaths`: `CHANGELOG.md`, or a file directly in chlog's unreleased directory).
+  Anything else means an updater claimed `PathScoper` and wrote outside its scope, and the pull
+  request is not opened.
+- **Text.** `nameSeparatePullRequest` ends a separate pull request's commit subject and title with
+  ` in <name>`, and `separatePullRequestNote` opens the description of every pull request of a split
+  run. Auto-complete comes from the pass's own updaters (`anyAutoComplete(pass.updaters)`), so an
+  updater that asked for it and contributed nothing cannot complete a separate pull request; the
+  target branch comes from every applicable updater, so all of a repository's pull requests target
+  the base they were branched from. `warnDirectoryPatterns` warns about a wildcard-free pattern that
+  names a directory of the clone.
+- **Changelog conflicts are expected.** With Keep a Changelog, two pull requests append to the same
+  `[Unreleased]`, so the second to merge conflicts; the next run rebuilds any pull request still
+  open from the new base. chlog fragments never conflict.
+
+`run_command_separate_pull_requests_test.go` drives real runs against a bare remote and asserts the
+trees each branch pushed; `TestApplyUpdatesHonoursPathScope` and its siblings in `dockerfile` and
+`pipeline` pin each updater's filtering.
 
 ### Version Pins Only Move Forwards
 

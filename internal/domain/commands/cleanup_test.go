@@ -27,7 +27,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main",
+			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
 		)
 
 		// then
@@ -52,11 +52,39 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main",
+			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
 		)
 
 		// then nothing outside the aggregate prefix is ever touched
 		assert.Empty(t, stale)
+	})
+
+	t.Run("should keep today's branches whose pull request is open", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- a run that splits its upgrades opens several pull requests a day, and one
+		// opened earlier today has nothing to replace it, since this run leaves it alone
+		branches := []string{
+			"main",
+			"chore/autoupdate-2026-07-21",
+			"chore/autoupdate-environments-2026-07-21",
+			"chore/autoupdate-2026-07-22",
+			"chore/autoupdate-environments-2026-07-22",
+		}
+		open := []string{"chore/autoupdate-2026-07-22"}
+
+		// when
+		stale := commands.FilterStaleAggregateBranches(
+			branches, entities.DefaultAggregateBranchPrefix, "main", open,
+		)
+
+		// then today's other branch goes too: its pull request was never opened, and the
+		// push that recreates it is not forced
+		assert.Equal(t, []string{
+			"chore/autoupdate-2026-07-21",
+			"chore/autoupdate-environments-2026-07-21",
+			"chore/autoupdate-environments-2026-07-22",
+		}, stale)
 	})
 
 	t.Run("should never select the target branch", func(t *testing.T) {
@@ -67,7 +95,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "chore/autoupdate-main",
+			branches, entities.DefaultAggregateBranchPrefix, "chore/autoupdate-main", nil,
 		)
 
 		// then
@@ -85,7 +113,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main",
+			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
 		)
 
 		// then it is removed, because the run recreates it immediately afterwards
@@ -104,7 +132,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main",
+			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
 		)
 
 		// then
@@ -122,7 +150,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 		branches := []string{"main", "chore/autoupdate-2026-07-21", "bot/refresh-2026-07-21"}
 
 		// when
-		stale := commands.FilterStaleAggregateBranches(branches, "bot/refresh-", "main")
+		stale := commands.FilterStaleAggregateBranches(branches, "bot/refresh-", "main", nil)
 
 		// then
 		assert.Equal(t, []string{"bot/refresh-2026-07-21"}, stale)
@@ -136,7 +164,7 @@ func TestFilterStaleAggregateBranches(t *testing.T) {
 
 		// when
 		stale := commands.FilterStaleAggregateBranches(
-			branches, entities.DefaultAggregateBranchPrefix, "main",
+			branches, entities.DefaultAggregateBranchPrefix, "main", nil,
 		)
 
 		// then
@@ -242,7 +270,7 @@ func TestResolveAggregateBranchPrefix(t *testing.T) {
 		// then creation and cleanup can never look at different branches
 		assert.Equal(t, "bot/refresh-2026-07-23", branch)
 		assert.Equal(t, []string{branch}, commands.FilterStaleAggregateBranches(
-			[]string{"main", branch}, entities.ResolveAggregateBranchPrefix(settings), "main",
+			[]string{"main", branch}, entities.ResolveAggregateBranchPrefix(settings), "main", nil,
 		))
 	})
 }

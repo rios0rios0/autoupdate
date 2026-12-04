@@ -181,7 +181,7 @@ func UpgradeTaskNewVersion(t UpgradeTask) string {
 
 // LocalScanAllDependencies is exported for testing.
 func LocalScanAllDependencies(u *UpdaterRepository, repoDir string) []DepWithContent {
-	return u.localScanAllDependencies(repoDir)
+	return u.localScanAllDependencies(repoDir, entities.PathScope{})
 }
 
 // DetermineUpgrades is exported for testing.

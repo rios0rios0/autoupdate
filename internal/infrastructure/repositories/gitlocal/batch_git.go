@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,6 +184,27 @@ func (c *BatchGitContext) HasChanges() (bool, error) {
 		return false, err
 	}
 	return !clean, nil
+}
+
+// ChangedPaths returns the repository-relative paths, slash-separated and sorted, at which
+// the worktree and index differ from HEAD: modified, added and deleted files, and untracked
+// ones, which is what a new changelog fragment is. Ignored files are not listed, as
+// CommitSignedAndPush does not commit them either.
+func (c *BatchGitContext) ChangedPaths() ([]string, error) {
+	status, err := c.workTree.Status()
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the worktree status: %w", err)
+	}
+
+	paths := make([]string, 0, len(status))
+	for name, file := range status {
+		if file.Worktree == git.Unmodified && file.Staging == git.Unmodified {
+			continue
+		}
+		paths = append(paths, filepath.ToSlash(name))
+	}
+	slices.Sort(paths)
+	return paths, nil
 }
 
 // CommitSignedAndPush stages all changes, commits with GPG/SSH signing

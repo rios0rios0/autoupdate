@@ -226,6 +226,7 @@ type RestrictedConfig struct {
 	ExcludeForks           *bool                    `yaml:"exclude_forks"`
 	ExcludeArchived        *bool                    `yaml:"exclude_archived"`
 	ExcludeRepos           []string                 `yaml:"exclude_repos"`
+	SeparatePullRequests   []SeparatePullRequest    `yaml:"separate_pull_requests"`
 }
 
 // applyTo folds the restricted layer onto settings, returning a copy.
@@ -260,6 +261,18 @@ func (r RestrictedConfig) applyTo(settings *Settings, layerName string) *Setting
 	}
 	if r.ExcludeRepos != nil {
 		next.ExcludeRepos = r.ExcludeRepos
+	}
+	// Any layer, a repository's own file included: it decides how the run's upgrades are grouped
+	// into pull requests, and the branches it names all sit under the operator's
+	// aggregate_branch_prefix, which already marks every one of them for stale-branch cleanup.
+	// Nothing validates a restricted layer after it is folded, so an entry list that cannot be used
+	// is dropped here, leaving the rest of the document in force.
+	if r.SeparatePullRequests != nil {
+		if err := ValidateSeparatePullRequests(r.SeparatePullRequests); err != nil {
+			logger.Warnf("Ignoring %q from the %s: %v", "separate_pull_requests", layerName, err)
+		} else {
+			next.SeparatePullRequests = r.SeparatePullRequests
+		}
 	}
 
 	next.Updaters = MergeUpdatersConfig(settings.Updaters, r.Updaters)

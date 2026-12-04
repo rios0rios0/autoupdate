@@ -30,4 +30,9 @@ type UpdateOptions struct {
 	// repositories -- the Go module and build caches -- for as long as the run
 	// lasts. Empty keeps them in ToolingDir with everything else.
 	SharedToolingDir string
+	// PathScope is the part of the repository the pull request being assembled carries, when
+	// separate_pull_requests splits the run's upgrades into several. Only an updater implementing
+	// repositories.PathScoper reads it, and confines ApplyUpdates to the files it includes. The zero
+	// value is the whole repository.
+	PathScope PathScope
 }

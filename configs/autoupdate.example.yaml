@@ -101,6 +101,20 @@ providers:
 #    repositories: ['my-org/infrastructure']
 #    paths: ['environments/prod/**', 'environments/root.hcl']
 
+# (optional) send the upgrades to some files to a pull request of their own, from the branch
+# `<aggregate_branch_prefix><name>-<date>`, and leave them out of the repository's main pull
+# request. `name` is lowercase letters and digits joined by single `-`, `_` or `.`, at most 40
+# characters; `paths` match whole paths, `*` within one directory and `**` across any number of
+# them, so `environments/**` is every file under `environments`; `repositories` takes
+# `exclude_repos` patterns and defaults to every repository. A file two entries match goes to
+# the first. Only the Terraform, Dockerfile and pipeline updaters split; every other ecosystem's
+# upgrades stay in the main pull request. At most 10 entries. A target repository may set its
+# own list, which replaces this one; `[]` turns the split off for it.
+#separate_pull_requests:
+#  - name: 'environments'
+#    paths: ['environments/**']
+#    repositories: ['my-org/infrastructure']
+
 # ---------------------------------------------------------------------------
 # Updaters
 # ---------------------------------------------------------------------------
