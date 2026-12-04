@@ -22,6 +22,23 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-04
+
+### Added
+
+- added `separate_pull_requests`, which sends the upgrades to some files, such as `environments/**`, to a pull request of their own from its own branch and leaves them out of the repository's main pull request; the Terraform, Dockerfile and pipeline updaters split their upgrades, and every other ecosystem's stay in the main pull request
+
+### Changed
+
+- changed the Go modules `github.com/go-git/go-git/v5` from `v5.19.3` to `v5.19.4` and `github.com/pjbgf/sha1cd` from `v0.7.0` to `v0.8.0`
+- changed the Go modules `github.com/rios0rios0/gitforge/v4` from `v4.9.1` to `v4.9.2`, `github.com/rios0rios0/langforge` from `v1.1.13` to `v1.1.14` and `gitlab.com/gitlab-org/api/client-go/v3` from `v3.59.0` to `v3.61.0`
+- changed the stale-branch cleanup to receive the branches it keeps, the target branch and today's branches whose pull request is open, as one list; which branches it deletes is unchanged
+- changed the Terraform updater to let `allow_major_updates` decide whether an image pin of a Terragrunt file may cross a major, as it does for every other updater, and to accept a newer tag written with more or fewer parts than the pin (`0.1.4` to `0.14.0.3`): holding a pin on its version line whatever that key said cut an image that started appending a build number to the upstream version it follows off from every later release, so pull requests that had carried those pins stopped. An `image_registries` rule is what keeps a pin from moving to a tag whose image was never pushed
+
+### Fixed
+
+- fixed the Python updater committing `.pdm-python` on a PDM project: when the runner's interpreter did not satisfy the project's `requires-python`, PDM created a virtual environment inside the clone and recorded its temporary path in that file, which then landed in the pull request -- and once merged, was rewritten on every run, opening a pull request that changed nothing else. The upgrade now leaves `.pdm-python` byte for byte as the repository had it, removing it when the run created it, so a repository that already commits the file keeps its contents until it is deleted and ignored
+
 ## [1.6.1] - 2026-12-02
 
 ### Changed

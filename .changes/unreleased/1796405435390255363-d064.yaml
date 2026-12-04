@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added `separate_pull_requests`, which sends the upgrades to some files, such as `environments/**`, to a pull request of their own from its own branch and leaves them out of the repository''s main pull request; the Terraform, Dockerfile and pipeline updaters split their upgrades, and every other ecosystem''s stay in the main pull request'
-time: '2026-12-04T17:30:35.390195865Z'

@@ -1,3 +1,0 @@
-kind: 'Changed'
-body: 'changed the stale-branch cleanup to receive the branches it keeps, the target branch and today''s branches whose pull request is open, as one list; which branches it deletes is unchanged'
-time: '2026-12-04T18:17:34.726114856Z'
