@@ -4,12 +4,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
+	"github.com/rios0rios0/autoupdate/internal/domain/repositories"
 	"github.com/rios0rios0/autoupdate/internal/infrastructure/repositories/terraform"
 	"github.com/rios0rios0/autoupdate/test/infrastructure/repositorydoubles"
 )
@@ -563,6 +565,216 @@ func TestApplyUpdatesHoldsImagePins(t *testing.T) {
 		assert.Equal(t, `queue_operator_image = "queue-operator:0.14.0.3"`+"\n", readLeafFile(t, leaf))
 		assert.NotContains(t, result.PRDescription, "Not applied")
 	})
+}
+
+func TestApplyUpdatesSkipsImagePinsThatDeployNothing(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should leave the pins of test files and examples alone when it moves the deployed one", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		pin := `api_image = "api:1.1.0"` + "\n"
+		skipped := []string{
+			"stacks/x/tests/foo.tftest.hcl",
+			"main.tftest.hcl",
+			"examples/basic/terragrunt.hcl",
+		}
+		for _, path := range skipped {
+			writeRepoFile(t, repoDir, path, pin)
+		}
+		writeRepoFile(t, repoDir, "environments/dev/terragrunt.hcl", pin)
+		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{apiRepo()}).
+			WithTags([]string{"1.2.0", "1.1.0"}).
+			BuildSpy()
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		result, err := updater.ApplyUpdates(t.Context(), repoDir, provider, consumerRepo(),
+			entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, `api_image = "api:1.2.0"`+"\n", readRepoFile(t, repoDir, "environments/dev/terragrunt.hcl"))
+		for _, path := range skipped {
+			assert.Equal(t, pin, readRepoFile(t, repoDir, path), path)
+			assert.NotContains(t, result.PRDescription, path)
+		}
+	})
+
+	t.Run("should find nothing to upgrade when only test files pin the image", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		pin := `api_image = "api:1.1.0"` + "\n"
+		writeRepoFile(t, repoDir, "stacks/x/tests/foo.tftest.hcl", pin)
+		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{apiRepo()}).
+			WithTags([]string{"1.2.0", "1.1.0"}).
+			BuildSpy()
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		_, err := updater.ApplyUpdates(t.Context(), repoDir, provider, consumerRepo(),
+			entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.ErrorIs(t, err, repositories.ErrNoUpdatesNeeded)
+		assert.Equal(t, pin, readRepoFile(t, repoDir, "stacks/x/tests/foo.tftest.hcl"))
+	})
+}
+
+func TestApplyUpdatesHonoursImageHoldMarkers(t *testing.T) {
+	t.Parallel()
+
+	// workerRepo builds the image the worker pins name; its pin moves in every case, so a
+	// run that holds the api pin still has something to apply.
+	workerRepo := entities.Repository{Organization: "example", Project: "apps", Name: "worker"}
+	newProvider := func(apiTags ...string) *repositorydoubles.SpyProviderRepository {
+		return repositorydoubles.NewSpyProviderRepositoryBuilder().
+			WithRepositories([]entities.Repository{apiRepo(), workerRepo}).
+			WithTagsByRepository(map[string][]string{
+				entities.RepoKey(apiRepo()):  apiTags,
+				entities.RepoKey(workerRepo): {"1.1.0", "1.0.0"},
+			}).
+			BuildSpy()
+	}
+	const workerPin = `worker_image = "worker:1.0.0"` + "\n"
+	const workerMoved = `worker_image = "worker:1.1.0"` + "\n"
+
+	t.Run("should keep a pin and list it under Not applied when the hold comment marks it", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		held := `api_image = "api:1.1.0" # autoupdate:hold -- 1.2 needs a migration first` + "\n"
+		leaf := writeLeafFile(t, repoDir, held+workerPin)
+		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
+			registryHost + "/worker": {"1.0.0", "1.1.0"},
+		}}
+		updater := terraform.NewUpdaterRepositoryForTest(images)
+
+		// when
+		result, err := updater.ApplyUpdates(t.Context(), repoDir, newProvider("1.3.0", "1.2.0", "1.1.0"),
+			consumerRepo(), entities.UpdateOptions{
+				AllowMajorUpdates: true,
+				ImageRegistries:   []entities.ImageRegistryRule{registryRule(registryHost)},
+			})
+
+		// then -- the held pin is not even looked up in the registry
+		require.NoError(t, err)
+		assert.Equal(t, held+workerMoved, readLeafFile(t, leaf))
+		assert.Contains(t, result.PRDescription,
+			"| `api` | "+leafFile+" | `1.1.0` | `1.3.0` | an `autoupdate:hold` comment holds it |")
+		assert.Equal(t, []string{registryHost + "/worker"}, images.Lookups)
+	})
+
+	t.Run("should move a pin within its major and name the major hold when a newer major exists", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		marked := `api_image = "api:1.9.0" # autoupdate:hold-major -- 2.x changes the API` + "\n"
+		leaf := writeLeafFile(t, repoDir, marked+workerPin)
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		result, err := updater.ApplyUpdates(t.Context(), repoDir, newProvider("2.1.0", "2.0.0", "1.10.0", "1.9.0"),
+			consumerRepo(), entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, strings.Replace(marked, "api:1.9.0", "api:1.10.0", 1)+workerMoved, readLeafFile(t, leaf))
+		assert.Contains(t, result.PRDescription,
+			"| `api` | "+leafFile+" | `1.9.0` | `2.1.0` | held on its major by `autoupdate:hold-major` |")
+		assert.NotContains(t, result.PRDescription, "`allow_major_updates` is off")
+	})
+
+	t.Run("should name the major hold even when the run refuses majors too", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		repoDir := t.TempDir()
+		marked := `api_image = "api:1.9.0" // autoupdate:hold-major` + "\n"
+		writeLeafFile(t, repoDir, marked+workerPin)
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		result, err := updater.ApplyUpdates(t.Context(), repoDir, newProvider("2.1.0", "1.10.0", "1.9.0"),
+			consumerRepo(), entities.UpdateOptions{AllowMajorUpdates: false})
+
+		// then
+		require.NoError(t, err)
+		assert.Contains(t, result.PRDescription,
+			"| `api` | "+leafFile+" | `1.9.0` | `2.1.0` | held on its major by `autoupdate:hold-major` |")
+		assert.NotContains(t, result.PRDescription, "`allow_major_updates` is off")
+	})
+
+	for _, markers := range []string{
+		"# autoupdate:hold-major # autoupdate:hold",
+		"/* autoupdate:hold */ # autoupdate:hold-major",
+	} {
+		t.Run("should let the hold comment win when both markers share a line: "+markers, func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			repoDir := t.TempDir()
+			held := `api_image = "api:1.9.0" ` + markers + "\n"
+			leaf := writeLeafFile(t, repoDir, held+workerPin)
+			updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+			// when
+			result, err := updater.ApplyUpdates(t.Context(), repoDir, newProvider("2.1.0", "1.10.0", "1.9.0"),
+				consumerRepo(), entities.UpdateOptions{AllowMajorUpdates: true})
+
+			// then
+			require.NoError(t, err)
+			assert.Equal(t, held+workerMoved, readLeafFile(t, leaf))
+			assert.Contains(t, result.PRDescription,
+				"| `api` | "+leafFile+" | `1.9.0` | `2.1.0` | an `autoupdate:hold` comment holds it |")
+		})
+	}
+
+	t.Run("should move the unmarked pin and keep the held one when both pin the same tag", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- the held pin comes first, where a search for the tag would find it
+		repoDir := t.TempDir()
+		held := `api_image = "api:1.1.0" # autoupdate:hold` + "\n"
+		leaf := writeLeafFile(t, repoDir, held+`api_canary_image = "api:1.1.0"`+"\n")
+		updater := terraform.NewUpdaterRepositoryForTest(nil)
+
+		// when
+		_, err := updater.ApplyUpdates(t.Context(), repoDir, newProvider("1.2.0", "1.1.0"),
+			consumerRepo(), entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, held+`api_canary_image = "api:1.2.0"`+"\n", readLeafFile(t, leaf))
+	})
+}
+
+// writeRepoFile writes the file at the slash-separated path under repoDir.
+func writeRepoFile(t *testing.T, repoDir, path, content string) {
+	t.Helper()
+
+	file := filepath.Join(repoDir, filepath.FromSlash(path))
+	// nosemgrep: go.lang.correctness.permissions.file_permission.incorrect-default-permission
+	require.NoError(t, os.MkdirAll(filepath.Dir(file), 0o700))
+	require.NoError(t, os.WriteFile(file, []byte(content), 0o600))
+}
+
+// readRepoFile returns what the file at the slash-separated path under repoDir holds now.
+func readRepoFile(t *testing.T, repoDir, path string) string {
+	t.Helper()
+
+	written, err := os.ReadFile(filepath.Join(repoDir, filepath.FromSlash(path)))
+	require.NoError(t, err)
+
+	return string(written)
 }
 
 // writeLeafFile writes leafFile under repoDir and returns its path.

@@ -34,6 +34,11 @@ const (
 	heldUnverified
 	// heldMajor: the tag is on a newer major, and allow_major_updates is off.
 	heldMajor
+	// heldByComment: an `autoupdate:hold` comment keeps the pin where it is.
+	heldByComment
+	// heldOnMajorByComment: the tag is on a newer major, and an `autoupdate:hold-major`
+	// comment keeps the pin on its own.
+	heldOnMajorByComment
 )
 
 // heldUpgrade is a newer tag an image pin was not moved to.
@@ -53,6 +58,10 @@ func (h heldUpgrade) describe() string {
 		return fmt.Sprintf("`%s` could not be asked whether it holds it", h.registry)
 	case heldMajor:
 		return "it is a new major version, and `allow_major_updates` is off"
+	case heldByComment:
+		return heldByCommentReason
+	case heldOnMajorByComment:
+		return heldOnMajorByCommentReason
 	}
 	return "it was not applied"
 }
@@ -110,13 +119,26 @@ func newImagePlanner(
 // choose returns the tag dep moves to -- "" when it stays -- and the newer tags it was not
 // moved to, at most one per reason, each the newest of its kind.
 //
-// The candidates are walked newest first. A tag a registry lacks is passed over for the next
-// one, so a release whose image is missing does not hold back the release before it; with
-// majors refused, a tag on a newer major is passed over the same way, so the pin still moves
-// within its own major. A registry that cannot be asked ends the walk: no older tag could be
-// verified either.
-func (p *imagePlanner) choose(ctx context.Context, dep entities.Dependency, released []string) (string, []heldUpgrade) {
+// A pin a marker holds -- `autoupdate:hold` on its line -- stays where it is, and its newest
+// candidate is reported without asking a registry anything. Otherwise the candidates are
+// walked newest first. A tag a registry lacks is passed over for the next one, so a release
+// whose image is missing does not hold back the release before it; with majors refused, by
+// the run or by `autoupdate:hold-major` on the pin's line, a tag on a newer major is passed
+// over the same way, so the pin still moves within its own major. A registry that cannot be
+// asked ends the walk: no older tag could be verified either.
+func (p *imagePlanner) choose(
+	ctx context.Context, dep entities.Dependency, marker pinHold, released []string,
+) (string, []heldUpgrade) {
+	candidates := imageCandidates(dep.CurrentVer, released)
+	if marker == holdAll {
+		if len(candidates) == 0 {
+			return "", nil
+		}
+		return "", []heldUpgrade{{dep: dep, candidate: candidates[0], reason: heldByComment, registry: ""}}
+	}
+
 	registries := entities.ImageRegistriesFor(p.rules, p.repo, dep.FilePath)
+	allowMajor := p.allowMajor && marker != holdMajor
 
 	var held []heldUpgrade
 	reported := make(map[heldReason]bool)
@@ -128,9 +150,15 @@ func (p *imagePlanner) choose(ctx context.Context, dep entities.Dependency, rele
 		held = append(held, heldUpgrade{dep: dep, candidate: candidate, reason: reason, registry: registry})
 	}
 
-	for _, candidate := range imageCandidates(dep.CurrentVer, released) {
-		if !p.allowMajor && !support.SameMajor(dep.CurrentVer, candidate) {
-			hold(candidate, heldMajor, "")
+	for _, candidate := range candidates {
+		if !allowMajor && !support.SameMajor(dep.CurrentVer, candidate) {
+			// The marker is the reason given even when the run refuses majors as well: one
+			// row, naming what holds the pin whatever the run's settings.
+			reason := heldMajor
+			if marker == holdMajor {
+				reason = heldOnMajorByComment
+			}
+			hold(candidate, reason, "")
 			continue
 		}
 

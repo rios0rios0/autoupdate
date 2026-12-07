@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -239,6 +240,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 				FileContent: content,
 				Kind:        depKindModule,
 				Chart:       nil,
+				Hold:        holdNone,
 			})
 		}
 	}
@@ -254,16 +256,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
 			continue
 		}
-		content := string(data)
-		deps := scanHCLFile(content, relPath)
-		for _, dep := range deps {
-			allDeps = append(allDeps, depWithContent{
-				Dependency:  dep,
-				FileContent: content,
-				Kind:        depKindImage,
-				Chart:       nil,
-			})
-		}
+		allDeps = append(allDeps, scanHCLFile(string(data), relPath)...)
 	}
 
 	return allDeps
@@ -303,6 +296,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 				FileContent: content,
 				Kind:        depKindModule,
 				Chart:       nil,
+				Hold:        holdNone,
 			})
 		}
 	}
@@ -324,15 +318,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 			continue
 		}
 
-		deps := scanHCLFile(content, f.Path)
-		for _, dep := range deps {
-			allDeps = append(allDeps, depWithContent{
-				Dependency:  dep,
-				FileContent: content,
-				Kind:        depKindImage,
-				Chart:       nil,
-			})
-		}
+		allDeps = append(allDeps, scanHCLFile(content, f.Path)...)
 	}
 
 	return allDeps
@@ -391,7 +377,7 @@ func (u *UpdaterRepository) planUpgrades(
 		var newVersion string
 		if dc.Kind == depKindImage {
 			var held []heldUpgrade
-			newVersion, held = images.choose(ctx, dc.Dependency, resolved.released)
+			newVersion, held = images.choose(ctx, dc.Dependency, dc.Hold, resolved.released)
 			plan.held = append(plan.held, held...)
 		} else if isNewerVersion(dc.Dependency.CurrentVer, resolved.latestVersion, opts.AllowMajorUpdates) {
 			newVersion = resolved.latestVersion
@@ -464,6 +450,9 @@ type depWithContent struct {
 	Kind        depKind
 	// Chart is where a chart pin is written and what reads it; nil for any other kind.
 	Chart *chartPin
+	// Hold is what the hold markers on an image pin's line ask of it; holdNone for any other
+	// kind, a chart pin carrying its own in Chart.
+	Hold pinHold
 }
 
 type upgradeTask struct {
@@ -584,41 +573,65 @@ func scanWithRegex(content, filePath string) []entities.Dependency {
 	return deps
 }
 
+// imagePinPattern is an image pinned by bare name in a Terragrunt .hcl file, such as
+// `api_image = "api:1.4.0"`: the variable, the image and its tag.
+var imagePinPattern = regexp.MustCompile(`(\w+_image)\s*=\s*"([a-zA-Z0-9][a-zA-Z0-9._-]*):([^"]+)"`)
+
+// testFileSuffix ends the name of a Terraform test file, which `terraform test` runs and
+// nothing deploys.
+const testFileSuffix = ".tftest.hcl"
+
 // scanHCLFile parses a Terragrunt .hcl file for container image references.
-// It detects patterns like: relayer_http_image = "relayer-http:0.7.0"
+// It detects patterns like: api_image = "api:1.4.0"
 // where the image name corresponds to a repository in the same organisation
-// and the tag after the colon is a Git tag / semver version.
-func scanHCLFile(content, filePath string) []entities.Dependency {
-	var deps []entities.Dependency
+// and the tag after the colon is a Git tag / semver version. Each pin carries the hold
+// markers of the comment that follows it on its line. A file that deploys nothing has no
+// pins (deploysImagePins).
+func scanHCLFile(content, filePath string) []depWithContent {
+	if !deploysImagePins(filePath) {
+		return nil
+	}
 
-	imagePattern := regexp.MustCompile(
-		`(\w+_image)\s*=\s*"([a-zA-Z0-9][a-zA-Z0-9._-]*):([^"]+)"`,
-	)
-	matches := imagePattern.FindAllStringSubmatch(content, -1)
-	matchIndices := imagePattern.FindAllStringIndex(content, -1)
-
-	for i, match := range matches {
-		varName := match[1]
-		imageName := match[2]
-		version := match[3]
+	var deps []depWithContent
+	for _, match := range imagePinPattern.FindAllStringSubmatchIndex(content, -1) {
+		varName := content[match[2]:match[3]]
+		imageName := content[match[4]:match[5]]
+		version := content[match[6]:match[7]]
 
 		// Skip non-semver tags like "latest"
 		if !isSemverLike(version) {
 			continue
 		}
 
-		lineNum := strings.Count(content[:matchIndices[i][0]], "\n") + 1
-
-		deps = append(deps, entities.Dependency{
-			Name:       varName,
-			Source:     imageName,
-			CurrentVer: version,
-			FilePath:   filePath,
-			Line:       lineNum,
+		deps = append(deps, depWithContent{
+			Dependency: entities.Dependency{
+				Name:       varName,
+				Source:     imageName,
+				CurrentVer: version,
+				LatestVer:  "",
+				FilePath:   filePath,
+				Line:       strings.Count(content[:match[0]], "\n") + 1,
+			},
+			FileContent: content,
+			Kind:        depKindImage,
+			Chart:       nil,
+			Hold:        holdOn(content, match[1]),
 		})
 	}
 
 	return deps
+}
+
+// deploysImagePins reports whether the image pins of the .hcl file at filePath deploy
+// anything. A Terraform test file (`*.tftest.hcl`) pins what its assertions expect, and a
+// file under a directory of examples or tests (inShowcase) shows or checks a stack: moving
+// their pins deploys nothing and breaks the assertions that read them.
+func deploysImagePins(filePath string) bool {
+	slashed := filepath.ToSlash(filePath)
+	if strings.HasSuffix(path.Base(slashed), testFileSuffix) {
+		return false
+	}
+	return !inShowcase(path.Dir(slashed))
 }
 
 // isSemverLike returns true if the version string looks like a semantic
@@ -776,7 +789,9 @@ func applyVersionUpgrade(
 
 // applyImageVersionUpgrade replaces a container image version reference
 // in a Terragrunt .hcl file. The format is "image-name:oldVersion" →
-// "image-name:newVersion".
+// "image-name:newVersion". The reference on the pin's own line is the one rewritten, so a
+// pin a hold marker keeps is never moved in place of another pinning the same image and tag
+// further down the file.
 func applyImageVersionUpgrade(
 	content string,
 	dep entities.Dependency,
@@ -784,6 +799,13 @@ func applyImageVersionUpgrade(
 ) string {
 	old := dep.Source + ":" + dep.CurrentVer
 	replacement := dep.Source + ":" + newVersion
+	if start, end, ok := lineBounds(content, dep.Line); ok {
+		quoted := `"` + old + `"`
+		if offset := strings.Index(content[start:end], quoted); offset >= 0 {
+			at := start + offset
+			return content[:at] + `"` + replacement + `"` + content[at+len(quoted):]
+		}
+	}
 	if strings.Contains(content, old) {
 		return strings.Replace(content, old, replacement, 1)
 	}
@@ -795,6 +817,27 @@ func applyImageVersionUpgrade(
 			regexp.QuoteMeta(dep.CurrentVer) + `(")`,
 	)
 	return pattern.ReplaceAllString(content, "${1}"+newVersion+"${2}")
+}
+
+// lineBounds returns where the 1-based line starts and ends in content, its newline left
+// out, and false when content has no such line.
+func lineBounds(content string, line int) (int, int, bool) {
+	if line < 1 {
+		return 0, 0, false
+	}
+	start := 0
+	for range line - 1 {
+		newline := strings.IndexByte(content[start:], '\n')
+		if newline < 0 {
+			return 0, 0, false
+		}
+		start += newline + 1
+	}
+	end := len(content)
+	if newline := strings.IndexByte(content[start:], '\n'); newline >= 0 {
+		end = start + newline
+	}
+	return start, end, true
 }
 
 func buildSourceWithVersion(source, version string) string {

@@ -32,6 +32,13 @@ const (
 
 	// holdMajorSuffix turns the hold marker into the one that keeps a pin on its major only.
 	holdMajorSuffix = "-major"
+
+	// heldByCommentReason is what the pull request says of a pin `autoupdate:hold` keeps where
+	// it is, a chart or an image alike.
+	heldByCommentReason = "an `autoupdate:hold` comment holds it"
+	// heldOnMajorByCommentReason is what it says of a newer major `autoupdate:hold-major`
+	// keeps a pin from.
+	heldOnMajorByCommentReason = "held on its major by `autoupdate:hold-major`"
 )
 
 var (
@@ -65,7 +72,8 @@ var showcaseDirs = map[string]bool{
 	"fixtures": true,
 }
 
-// pinHold is what the hold markers on the lines of a chart pin's chain ask of it.
+// pinHold is what the hold markers on the lines of a chart pin's chain, or on an image pin's
+// line, ask of it.
 type pinHold int
 
 const (
@@ -606,6 +614,7 @@ func (d *chartPinDraft) dependency() depWithContent {
 		FileContent: d.site.file.content,
 		Kind:        depKindChart,
 		Chart:       &pin,
+		Hold:        holdNone,
 	}
 }
 
@@ -624,6 +633,7 @@ func (c blockedChain) dependency() depWithContent {
 		FileContent: c.release.file.content,
 		Kind:        depKindChart,
 		Chart:       &pin,
+		Hold:        holdNone,
 	}
 }
 

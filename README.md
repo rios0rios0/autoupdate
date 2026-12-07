@@ -119,6 +119,13 @@ runs the image -- a plan only passes the string along -- so these rules decide w
   one down is tried. When the file pulls from several registries -- one file holding the pins of two
   environments -- the tag must be in all of them, and when a registry cannot be asked, the pin stays
   where it is.
+- **Tests and examples deploy nothing.** A Terraform test file (`*.tftest.hcl`) and any file under a
+  directory named `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`, at any depth and in
+  that exact case, is not scanned: its pins are what assertions expect or what an example shows, and
+  moving them would break `terraform test` without deploying anything.
+- **A comment can hold a pin.** `autoupdate:hold` and `autoupdate:hold-major` work on an image pin's line
+  exactly as on a chart's (see [Holding a Pin](#holding-a-pin)):
+  `api_image = "api:1.4.0" # autoupdate:hold -- 1.5 needs a migration first`.
 
 ```yaml
 # Your configuration (layer 3) -- a target repository's own file cannot set this
@@ -230,7 +237,8 @@ deployed is still the overriding one.
 
 ### Holding a Pin
 
-End a pin's line with a comment holding `autoupdate:hold` to keep it where it is, or
+End a pin's line -- a chart version or an [image pin](#image-pins-in-terragrunt-files) -- with a
+comment holding `autoupdate:hold` to keep it where it is, or
 `autoupdate:hold-major` to keep it on its current major while it still takes newer minors and patches,
 as `allow_major_updates: false` would for that pin alone; the newer major is listed under
 **Not applied**:
@@ -238,6 +246,7 @@ as `allow_major_updates: false` would for that pin alone; the newer major is lis
 ```hcl
   version = "7.6.0" # autoupdate:hold -- 8.x needs a data migration first
   version = "7.6.0" # autoupdate:hold-major -- 8.x ships a new application major
+  api_image = "api:1.4.0" # autoupdate:hold -- 1.5 needs a migration first
 ```
 
 The marker goes on a line that writes the version: the release's `version`, a variable's `default`, or
@@ -245,6 +254,7 @@ the argument a module call passes. A line that only reads a variable, such as th
 `version = var.…`, works too. A marker on any of those lines applies to every pin of the release, and
 `autoupdate:hold` wins over `autoupdate:hold-major`. A module call under an examples or tests directory
 is not part of any chain (see [Module Calls](#module-calls)), so a marker on its line holds nothing.
+An image pin is held by a marker on its own line only.
 
 ### What Is Left Alone
 
