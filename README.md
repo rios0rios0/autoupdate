@@ -119,10 +119,11 @@ runs the image -- a plan only passes the string along -- so these rules decide w
   one down is tried. When the file pulls from several registries -- one file holding the pins of two
   environments -- the tag must be in all of them, and when a registry cannot be asked, the pin stays
   where it is.
-- **Tests and examples deploy nothing.** A Terraform test file (`*.tftest.hcl`) and any file under a
-  directory named `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`, at any depth and in
-  that exact case, is not scanned: its pins are what assertions expect or what an example shows, and
-  moving them would break `terraform test` without deploying anything.
+- **Tests and examples deploy nothing.** A Terraform test file (`*.tftest.hcl`), the mock data its mock
+  providers load (`*.tfmock.hcl`) and any file under a directory named `examples`, `example`, `test`,
+  `tests`, `testdata` or `fixtures`, at any depth and in that exact case, is not scanned: its pins are what
+  assertions expect or what an example shows, and moving them would break `terraform test` without deploying
+  anything.
 - **A comment can hold a pin.** `autoupdate:hold` and `autoupdate:hold-major` work on an image pin's line
   exactly as on a chart's (see [Holding a Pin](#holding-a-pin)):
   `api_image = "api:1.4.0" # autoupdate:hold -- 1.5 needs a migration first`.

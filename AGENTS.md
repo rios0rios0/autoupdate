@@ -1133,9 +1133,10 @@ so under **Not applied** (`heldUpgradesSection`). Modules are untouched by all o
   never read as an answer, and no older tag could be verified either. `ImageRegistryRepository.ListTags`
   is asked once per registry and image per scan.
 - **Tests and examples are not scanned** (`deploysImagePins`, inside `scanHCLFile`, so the local walk and
-  the provider scan both get it). A Terraform test file (`*.tftest.hcl`) pins what its assertions expect,
-  and a file under a showcase directory (`inShowcase`, the chart scan's `showcaseDirs`) shows or checks a
-  stack: bumping such a pin deploys nothing and turns `terraform test` red on the default branch.
+  the provider scan both get it; the provider scan does not even fetch such a file). A Terraform test file
+  (`*.tftest.hcl`) pins what its assertions expect, its mock data (`*.tfmock.hcl`) what its mock providers
+  return, and a file under a showcase directory (`inShowcase`, the chart scan's `showcaseDirs`) shows or
+  checks a stack: bumping such a pin deploys nothing and turns `terraform test` red on the default branch.
 - **Hold markers** (`holdOn`, the chart scan's). `scanHCLFile` reads the comment after each pin on its
   line into `depWithContent.Hold`, which `planUpgrades` hands to `imagePlanner.choose` beside the
   dependency, as chart pins carry `chartPin.hold`; `entities.Dependency` is not widened. `holdAll`

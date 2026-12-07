@@ -309,7 +309,9 @@ func (u *UpdaterRepository) scanAllDependencies(
 	}
 
 	for _, f := range hclFiles {
-		if f.IsDir {
+		// The .hcl files are read for their image pins alone, so a file whose pins deploy
+		// nothing is not fetched at all.
+		if f.IsDir || !deploysImagePins(f.Path) {
 			continue
 		}
 		content, contentErr := provider.GetFileContent(ctx, repo, f.Path)
@@ -577,9 +579,14 @@ func scanWithRegex(content, filePath string) []entities.Dependency {
 // `api_image = "api:1.4.0"`: the variable, the image and its tag.
 var imagePinPattern = regexp.MustCompile(`(\w+_image)\s*=\s*"([a-zA-Z0-9][a-zA-Z0-9._-]*):([^"]+)"`)
 
-// testFileSuffix ends the name of a Terraform test file, which `terraform test` runs and
-// nothing deploys.
-const testFileSuffix = ".tftest.hcl"
+const (
+	// testFileSuffix ends the name of a Terraform test file, which `terraform test` runs and
+	// nothing deploys.
+	testFileSuffix = ".tftest.hcl"
+	// mockFileSuffix ends the name of a Terraform mock data file, which only the mock
+	// providers of `terraform test` load.
+	mockFileSuffix = ".tfmock.hcl"
+)
 
 // scanHCLFile parses a Terragrunt .hcl file for container image references.
 // It detects patterns like: api_image = "api:1.4.0"
@@ -623,12 +630,14 @@ func scanHCLFile(content, filePath string) []depWithContent {
 }
 
 // deploysImagePins reports whether the image pins of the .hcl file at filePath deploy
-// anything. A Terraform test file (`*.tftest.hcl`) pins what its assertions expect, and a
-// file under a directory of examples or tests (inShowcase) shows or checks a stack: moving
-// their pins deploys nothing and breaks the assertions that read them.
+// anything. A Terraform test file (`*.tftest.hcl`) pins what its assertions expect, its mock
+// data (`*.tfmock.hcl`) what its mock providers return, and a file under a directory of
+// examples or tests (inShowcase) shows or checks a stack: moving their pins deploys nothing
+// and breaks the assertions that read them.
 func deploysImagePins(filePath string) bool {
 	slashed := filepath.ToSlash(filePath)
-	if strings.HasSuffix(path.Base(slashed), testFileSuffix) {
+	base := path.Base(slashed)
+	if strings.HasSuffix(base, testFileSuffix) || strings.HasSuffix(base, mockFileSuffix) {
 		return false
 	}
 	return !inShowcase(path.Dir(slashed))

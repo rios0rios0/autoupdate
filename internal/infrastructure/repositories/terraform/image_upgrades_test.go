@@ -579,6 +579,7 @@ func TestApplyUpdatesSkipsImagePinsThatDeployNothing(t *testing.T) {
 		skipped := []string{
 			"stacks/x/tests/foo.tftest.hcl",
 			"main.tftest.hcl",
+			"testing/aws/main.tfmock.hcl",
 			"examples/basic/terragrunt.hcl",
 		}
 		for _, path := range skipped {
