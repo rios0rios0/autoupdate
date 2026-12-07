@@ -1132,6 +1132,20 @@ so under **Not applied** (`heldUpgradesSection`). Modules are untouched by all o
   next one down. A registry that cannot be asked ends the walk with the pin where it is: an outage is
   never read as an answer, and no older tag could be verified either. `ImageRegistryRepository.ListTags`
   is asked once per registry and image per scan.
+- **Tests and examples are not scanned** (`deploysImagePins`, inside `scanHCLFile`, so the local walk and
+  the provider scan both get it; the provider scan does not even fetch such a file). A Terraform test file
+  (`*.tftest.hcl`) pins what its assertions expect, its mock data (`*.tfmock.hcl`) what its mock providers
+  return, and a file under a showcase directory (`inShowcase`, the chart scan's `showcaseDirs`) shows or
+  checks a stack: bumping such a pin deploys nothing and turns `terraform test` red on the default branch.
+- **Hold markers** (`holdOn`, the chart scan's). `scanHCLFile` reads the comment after each pin on its
+  line into `depWithContent.Hold`, which `planUpgrades` hands to `imagePlanner.choose` beside the
+  dependency, as chart pins carry `chartPin.hold`; `entities.Dependency` is not widened. `holdAll`
+  chooses nothing and reports the newest candidate as `heldByComment` without asking a registry;
+  `holdMajor` refuses majors for that pin alone, reported as `heldOnMajorByComment` even when the run
+  refuses majors too. The reasons share their wording with the chart ones (`heldByCommentReason`,
+  `heldOnMajorByCommentReason`). `applyImageVersionUpgrade` rewrites the reference on the pin's own
+  line (`lineBounds`) before falling back to a search, so an unheld pin is never moved by rewriting a
+  held one that pins the same tag earlier in the file.
 
 `image_registries` is operator-only (`operatorOnlyKeys`, and no field in `RestrictedConfig`): the check
 sends the operator's registry credentials, so a repository must be able neither to point it at a host
@@ -1187,7 +1201,8 @@ a chart's versions come from its chart repository, not from the organization's t
   carries decides what a release deploys; only the places in files `opts.PathScope` includes become
   dependencies, so each moves in the pull request carrying its file, and a blocked chain is reported by
   the pull request carrying the release. Module `?ref=` pins and `.hcl` images still read only the files
-  in scope.
+  in scope, and image pins skip test files and showcase directories (see "Image Pins in Terragrunt
+  Files").
 - **Hold** (`holdOn`, `markerHold`). `autoupdate:hold` in a comment after a place, on its line -- or after
   a line that only reads a variable, such as `version = var.V` or a call's `V = var.W` -- holds every pin
   of the chain. `autoupdate:hold-major` keeps them on their major (`holdMajor`: majors refused for those
@@ -1215,7 +1230,7 @@ a chart's versions come from its chart repository, not from the organization's t
 - **Pull request.** Chart upgrades are always a table of their own (`chartUpgradesSection`), whatever
   `maxDetailedUpgrades` folds the modules and images into, with the `appVersion` both releases deploy.
   Held pins, repositories that could not be read and charts a repository no longer publishes go under
-  **Not applied** (`heldUpgradesSection`), whose image rows are unchanged.
+  **Not applied** (`heldUpgradesSection`), beside the image rows.
 
 ### Package Manager Selection (Python)
 

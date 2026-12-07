@@ -1,9 +1,11 @@
 package terraform_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -962,6 +964,106 @@ second_image = "app-two:2.3.4"`
 		assert.Equal(t, "app-two", deps[1].Source)
 		assert.Equal(t, "2.3.4", deps[1].CurrentVer)
 	})
+
+	for _, path := range []string{
+		"stacks/x/tests/foo.tftest.hcl",
+		"main.tftest.hcl",
+		"testing/aws/main.tfmock.hcl",
+		"examples/basic/terragrunt.hcl",
+		"stacks/x/test/terragrunt.hcl",
+		"modules/app/testdata/terragrunt.hcl",
+		"stacks/x/fixtures/root.hcl",
+	} {
+		t.Run("should find no pin when the file deploys nothing: "+path, func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			content := `api_image = "api:1.4.0"`
+
+			// when
+			deps := terraform.ScanHCLFile(content, path)
+
+			// then
+			assert.Empty(t, deps)
+		})
+	}
+
+	t.Run("should find the pin when the file deploys it", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- a directory merely named like a test directory is not one
+		content := `api_image = "api:1.4.0"`
+
+		// when
+		deps := terraform.ScanHCLFile(content, "environments/latest-tests/terragrunt.hcl")
+
+		// then
+		require.Len(t, deps, 1)
+		assert.Equal(t, "api", deps[0].Source)
+	})
+}
+
+func TestScanAllDependenciesSkipsImagePinsThatDeployNothing(t *testing.T) {
+	t.Parallel()
+
+	t.Run(
+		"should fetch and read only the files that deploy their image pins when scanning through the provider",
+		func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			pin := `api_image = "api:1.4.0"` + "\n"
+			files := map[string]string{
+				"environments/dev/terragrunt.hcl": pin,
+				"stacks/x/tests/foo.tftest.hcl":   pin,
+				"main.tftest.hcl":                 pin,
+				"testing/aws/main.tfmock.hcl":     pin,
+				"examples/basic/terragrunt.hcl":   pin,
+			}
+			listed := make([]entities.File, 0, len(files))
+			for path := range files {
+				listed = append(listed, entities.File{Path: path, IsDir: false})
+			}
+			spy := repositorydoubles.NewSpyProviderRepositoryBuilder().
+				WithFiles(listed).
+				WithFileContents(files).
+				BuildSpy()
+			repo := entities.Repository{Organization: "org", Name: "repo"}
+
+			// when
+			deps := terraform.ScanAllDependencies(
+				t.Context(),
+				terraform.NewUpdaterRepositoryForTest(nil),
+				extensionListingProvider{SpyProviderRepository: spy},
+				repo,
+			)
+
+			// then
+			require.Len(t, deps, 1)
+			assert.Equal(t, "environments/dev/terragrunt.hcl", deps[0].Dependency.FilePath)
+			assert.Equal(t, terraform.DepKindImage, deps[0].Kind)
+			assert.Equal(t, []string{"environments/dev/terragrunt.hcl"}, spy.FetchedFilePaths)
+		},
+	)
+}
+
+// extensionListingProvider lists only the files whose names end with the extension asked
+// for, as a real provider does, so a test can tell which files a scan fetched.
+type extensionListingProvider struct {
+	*repositorydoubles.SpyProviderRepository
+}
+
+func (p extensionListingProvider) ListFiles(
+	ctx context.Context, repo entities.Repository, extension string,
+) ([]entities.File, error) {
+	files, err := p.SpyProviderRepository.ListFiles(ctx, repo, extension)
+	listed := make([]entities.File, 0, len(files))
+	for _, file := range files {
+		if strings.HasSuffix(file.Path, extension) {
+			listed = append(listed, file)
+		}
+	}
+	return listed, err
 }
 
 func TestCountByKind(t *testing.T) {

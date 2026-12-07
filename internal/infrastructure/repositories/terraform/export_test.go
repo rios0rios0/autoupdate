@@ -46,6 +46,7 @@ func NewDepWithContent(dep entities.Dependency, content string, kind depKind) De
 		FileContent: content,
 		Kind:        kind,
 		Chart:       nil,
+		Hold:        holdNone,
 	}
 }
 
@@ -113,7 +114,22 @@ func ScanWithRegex(content, filePath string) []entities.Dependency {
 
 // ScanHCLFile is exported for testing.
 func ScanHCLFile(content, filePath string) []entities.Dependency {
-	return scanHCLFile(content, filePath)
+	scanned := scanHCLFile(content, filePath)
+	deps := make([]entities.Dependency, 0, len(scanned))
+	for _, dc := range scanned {
+		deps = append(deps, dc.Dependency)
+	}
+	return deps
+}
+
+// ScanAllDependencies is exported for testing: the scan through the provider's API.
+func ScanAllDependencies(
+	ctx context.Context,
+	u *UpdaterRepository,
+	provider repositories.ProviderRepository,
+	repo entities.Repository,
+) []DepWithContent {
+	return u.scanAllDependencies(ctx, provider, repo)
 }
 
 // CountByKind is exported for testing.

@@ -50,9 +50,9 @@ type heldChart struct {
 func (h heldChart) describe() string {
 	switch h.reason {
 	case chartHeldByComment:
-		return "an `autoupdate:hold` comment holds it"
+		return heldByCommentReason
 	case chartHeldOnMajorByComment:
-		return "held on its major by `autoupdate:hold-major`"
+		return heldOnMajorByCommentReason
 	case chartHeldMajor:
 		return "it is on another major, and `allow_major_updates` is off"
 	case chartHeldUnreadable:
