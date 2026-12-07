@@ -13,25 +13,11 @@ AutoUpdate is a Go CLI tool that automatically discovers repositories across mul
 - Tidy dependencies: `go mod tidy`
 
 ### Linting and Testing with Pipeline Scripts
-This project uses the [rios0rios0/pipelines](https://github.com/rios0rios0/pipelines) repository for linting and testing:
-
-**To run tests:**
-```bash
-# Clone the pipelines repository if not already available
-git clone https://github.com/rios0rios0/pipelines.git /tmp/pipelines
-
-# Run tests using the pipeline script
-/tmp/pipelines/global/scripts/GoLang/test/run.sh
-```
-
-**To run linting:**
-```bash
-# Clone the pipelines repository if not already available
-git clone https://github.com/rios0rios0/pipelines.git /tmp/pipelines
-
-# Run linting using GoLangCI-Lint script
-/tmp/pipelines/global/scripts/GoLang/GoLangCI-Lint/run.sh
-```
+`make lint`, `make test` and `make sast` come from the shared
+[rios0rios0/pipelines](https://github.com/rios0rios0/pipelines) makefiles, which the `Makefile`
+`-include`s from `SCRIPTS_DIR` (default `~/Development/github.com/rios0rios0/pipelines`). Without
+that checkout the targets do not exist; pass `SCRIPTS_DIR=<path>` to point at another one. Run the
+tools through these targets, not directly, so each loads its configuration.
 
 Note: The CI/CD pipeline automatically uses these scripts via the reusable workflow `rios0rios0/pipelines/.github/workflows/go-binary.yaml@main`.
 
@@ -91,7 +77,7 @@ Follow `CONTRIBUTING.md` → "Adding a New Updater". In short:
 2. Implement `UpdaterRepository` (`Name()`, `Detect()`, `CreateUpdatePRs()`) and `LocalUpdater` (`ApplyUpdates()`), so `autoupdate run` uses the clone-once batch pipeline rather than the legacy `CreateUpdatePRs` clone
 3. Register in `internal/infrastructure/repositories/container.go`
 4. Add its default entry to `configs/autoupdate.yaml`
-5. For local mode, add it to the `Language`-keyed maps in `internal/domain/commands/local_command.go`
+5. Local mode (`autoupdate .`) runs every enabled `LocalUpdater` that detects its ecosystem, so nothing more is needed. Add it to `updaterNameForLanguage` in `internal/domain/commands/local_command.go` when langforge has a `Language` for it, and to `localUpgradeHandlers`/`prContentGenerators` only when it gets a dedicated local upgrade (Go, JavaScript, Python, Dart)
 6. Implement `repositories.PathScoper` only when `ApplyUpdates` walks the tree for the files it rewrites, filtering them through `opts.PathScope.Filter` first; never for an updater driving a package manager
 
 ### Shared Updater Scaffolding
@@ -173,7 +159,7 @@ Push transport is auto-detected from the origin remote URL:
 
 ### Credentials (Local Mode)
 - `LocalCommand` takes three ports, bound in `internal/infrastructure/repositories/container.go`: `repositories.CredentialResolver` -> gitforge's `NewDefaultCredentialResolver()` for the provider API's token (the forge's environment variables, then its CLI: `gh`, `az`; none for GitLab); `repositories.GitCredentialResolver` -> gitforge's `NewEnvCredentialResolver()` for git's token (the same variables read the same way, never a CLI); `repositories.OriginRepository` -> `gitlocal.OriginRepository` (origin's push URLs as go-git reads them, and the server a URL reaches, SSH aliases resolved). `autoupdate run` uses none of them — `providers[].token` stays required
-- `Execute` order before anything touches the checkout: unsupported project type (`localUpgradeHandlerFor`) -> origin's push URLs (unreadable is an error, never a guess from `git remote get-url`) -> `resolveLocalTokens` (`internal/domain/commands/local_credentials.go`)
+- `Execute` order before anything touches the checkout: what to upgrade (`detectPrimaryUpgrade` for the primary language's dedicated upgrade, `localUpdatersFor` for every other ecosystem; a checkout nothing applies to stops here) -> origin's push URLs (unreadable is an error, never a guess from `git remote get-url`) -> `resolveLocalTokens` (`internal/domain/commands/local_credentials.go`)
 - `resolveLocalTokens`: a GitLab origin not on gitlab.com (`altssh.gitlab.com`, its SSH on port 443, counts as gitlab.com) fails with `ErrSelfManagedGitLab`, `--token` or not; `--token` fills both tokens; otherwise `localTokens.Git` is the git resolver's token and the API's credential is asked for once to fail fast (an empty token counts as none). An empty `Git` with **any** http(s) push URL fails with `ErrNoPushToken`: go-git lists every `url` then every `pushurl` and pushes to the last one
 - `localTokens.API(ctx)` asks for the API's token again on every use — right before the pull request, and in `localMigrationProvider`, which the Go upgrade calls via `LocalUpgradeOptions.MigrationProvider` only after the push — because an Azure CLI token can expire during a long upgrade
 - `API` only reaches gitforge's provider calls; `Git` reaches the HTTPS push, the scripts' `AUTH_TOKEN` and `FileGitAuthConfig`. Never cross them: the push picks its adapter by a URL **substring** of origin's first URL and pushes to its last, so the git token reaches whatever host a pushurl names. Migration notes are redacted with both tokens (`migrationParams.secrets`)

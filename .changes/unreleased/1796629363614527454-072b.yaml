@@ -1,0 +1,3 @@
+kind: 'Changed'
+body: 'corrected `.github/copilot-instructions.md`, `.github/skills/code-review/SKILL.md` and `CONTRIBUTING.md` to say local mode runs every enabled `LocalUpdater`, route linting and testing through `make lint`/`make test`, describe the current local `Execute` order, and run `go test ./...`'
+time: '2026-12-07T07:42:43.614444743Z'

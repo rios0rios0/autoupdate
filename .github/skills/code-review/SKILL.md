@@ -87,7 +87,7 @@ internal/
   support/                     filesystem helpers, remote file checker, changelog writer
 ```
 
-- **A new ecosystem follows `CONTRIBUTING.md` → Adding a New Updater**: a package under `internal/infrastructure/repositories/<ecosystem>/` implementing `UpdaterRepository` (`Name()`, `Detect()`, `CreateUpdatePRs()`) *and* `LocalUpdater` (`ApplyUpdates()`), registration in `internal/infrastructure/repositories/container.go`, a default entry in `configs/autoupdate.yaml`, and — for local mode — the `Language`-keyed maps in `internal/domain/commands/local_command.go`. An updater that bypasses the interfaces, or that is never registered, is a Critical finding.
+- **A new ecosystem follows `CONTRIBUTING.md` → Adding a New Updater**: a package under `internal/infrastructure/repositories/<ecosystem>/` implementing `UpdaterRepository` (`Name()`, `Detect()`, `CreateUpdatePRs()`) *and* `LocalUpdater` (`ApplyUpdates()`), registration in `internal/infrastructure/repositories/container.go`, a default entry in `configs/autoupdate.yaml`, and — when langforge has a `Language` for it — an `updaterNameForLanguage` entry in `internal/domain/commands/local_command.go` (`localUpgradeHandlers`/`prContentGenerators` only for a dedicated local upgrade; local mode otherwise runs every enabled `LocalUpdater`). An updater that bypasses the interfaces, or that is never registered, is a Critical finding.
 - **Every updater goes through the shared changelog writer** in `internal/support/` (`changelog.go`, `chlog.go`). An updater that writes `CHANGELOG.md` or a fragment itself will drift from the others — reject it.
 - **Provider and ecosystem knowledge belongs upstream.** Git hosting comes from [`gitforge`](https://github.com/rios0rios0/gitforge) (whose `Repository`, `PullRequest`, and `FileChange` are re-exported here as type aliases; `Dependency` and `DependencyChange` are autoupdate's own), language detection from [`langforge`](https://github.com/rios0rios0/langforge), CLI self-update from [`cliforge`](https://github.com/rios0rios0/cliforge). Copying that logic in is a Critical finding.
 - **Version choices go through the shared gates.** A pin moves only forwards (`support.IsNewerVersion` / `support.AcceptsUpgrade`, never `current != latest`). Majors are allowed by default (`allow_major_updates`), so check that a major crossing is decided by `support.AcceptsUpgrade` or the ecosystem's major flag from `UpdateOptions.AllowMajorUpdates` rather than hardcoded either way, and that no pre-release can become a candidate. Branch names and PR titles must stay deterministic: same-day re-runs rely on the `PullRequestExists` check rather than force-pushing, and stale-branch cleanup finds old branches by `aggregate_branch_prefix`.
@@ -99,7 +99,7 @@ internal/
 ```bash
 make build && make lint && make test
 make sast
-go test ./internal/...
+go test ./...
 ```
 
 ### Local quality gates
@@ -266,7 +266,7 @@ See [Security](https://github.com/rios0rios0/guide/wiki/Security).
 A review that raises noise gets ignored. Do not report these:
 
 - The ecosystem packages looking repetitive — the repetition is the plugin contract.
-- Generated report artefacts in `build/`.
+- Generated report artefacts in `build/` and `reports/` (both gitignored).
 - Anything the guide does not require and this file does not list, unless it is a genuine correctness or security defect — say so plainly and label it a Suggestion.
 
 ## Review output format
