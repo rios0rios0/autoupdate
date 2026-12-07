@@ -63,9 +63,10 @@ reg.Register(npmRepo.NewUpdaterRepository())
 4. Add the ecosystem's default entry (`enabled`, `auto_complete`) to `configs/autoupdate.yaml`.
    That file is the built-in defaults layer, embedded in the binary and also fetched from `main` at
    runtime, beneath the user's own config.
-5. If the ecosystem should also work in local mode (`autoupdate .`), add it to the maps keyed by
-   langforge `Language` in `internal/domain/commands/local_command.go`: `updaterNameForLanguage`,
-   `localUpgradeHandlers` and `prContentGenerators`.
+5. Local mode (`autoupdate .`) runs every enabled `LocalUpdater` that detects its ecosystem, so
+   nothing more is needed. Add the ecosystem to `updaterNameForLanguage` in
+   `internal/domain/commands/local_command.go` when langforge has a `Language` for it, and to
+   `localUpgradeHandlers` and `prContentGenerators` only when it gets a dedicated local upgrade.
 6. Record dependency changes through `internal/support/changelog.go` — never write `CHANGELOG.md`
    from an updater directly, or the Keep a Changelog and chlog paths will drift apart.
 7. Implement `repositories.PathScoper` only when `ApplyUpdates` finds the files it rewrites by walking
