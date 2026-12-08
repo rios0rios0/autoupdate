@@ -22,6 +22,23 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-07
+
+### Added
+
+- added Helm chart upgrades to the Terraform updater: the chart version a `helm_release` pins moves to the newest version its `https://` index or `oci://` registry publishes, by SemVer precedence and `allow_major_updates`, wherever it is written -- in the release, as the default of the variable it reads, or in a module call of the repository setting that variable, a module's default moving only while something deploys it and the calls of examples and tests deciding nothing -- and the pull request lists the application version each chart release deploys and the module calls it could not follow; an `autoupdate:hold` comment keeps a chart where it is, and `autoupdate:hold-major` keeps it on its current major while it still takes newer minors and patches
+- added the `autoupdate:hold` and `autoupdate:hold-major` comment markers to the image pins of Terragrunt files: `autoupdate:hold` keeps a pin where it is and `autoupdate:hold-major` keeps it on its current major while it still takes newer minors and patches, each listed under Not applied as chart pins are
+
+### Changed
+
+- changed the Go modules `gitlab.com/gitlab-org/api/client-go/v3` from `v3.61.0` to `v3.62.0` and `golang.org/x/crypto` from `v0.59.0` to `v0.60.0`
+- corrected `.github/copilot-instructions.md`, `.github/skills/code-review/SKILL.md` and `CONTRIBUTING.md` to say local mode runs every enabled `LocalUpdater`, route linting and testing through `make lint`/`make test`, describe the current local `Execute` order, and run `go test ./...`
+- updated the shared ignore rules of `rios0rios0/pipelines` in `.gitignore`
+
+### Fixed
+
+- fixed the Terraform updater bumping the container image pins of Terraform test files (`*.tftest.hcl`), of their mock data files (`*.tfmock.hcl`) and of files under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures` directory, which deploy nothing and whose bumped values broke `terraform test`; such files are no longer scanned for image pins
+
 ## [1.7.0] - 2026-12-04
 
 ### Added

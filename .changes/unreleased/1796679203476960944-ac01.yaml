@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed the Terraform updater bumping the container image pins of Terraform test files (`*.tftest.hcl`), of their mock data files (`*.tfmock.hcl`) and of files under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures` directory, which deploy nothing and whose bumped values broke `terraform test`; such files are no longer scanned for image pins'
-time: '2026-12-07T21:33:23.476892895Z'

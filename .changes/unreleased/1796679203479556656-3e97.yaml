@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added the `autoupdate:hold` and `autoupdate:hold-major` comment markers to the image pins of Terragrunt files: `autoupdate:hold` keeps a pin where it is and `autoupdate:hold-major` keeps it on its current major while it still takes newer minors and patches, each listed under Not applied as chart pins are'
-time: '2026-12-07T21:33:23.479498854Z'
