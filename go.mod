@@ -1,13 +1,13 @@
 module github.com/rios0rios0/autoupdate
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-git/go-git/v5 v5.19.4
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/rios0rios0/cliforge v0.5.4
-	github.com/rios0rios0/gitforge/v4 v4.9.2
+	github.com/rios0rios0/gitforge/v4 v4.9.3
 	github.com/rios0rios0/langforge v1.1.14
 	github.com/rios0rios0/testkit v0.3.9
 	github.com/sirupsen/logrus v1.10.2
@@ -47,10 +47,10 @@ require (
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
-	gitlab.com/gitlab-org/api/client-go/v3 v3.62.0 // indirect
+	gitlab.com/gitlab-org/api/client-go/v3 v3.63.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.60.0 // indirect
-	golang.org/x/net v0.63.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
