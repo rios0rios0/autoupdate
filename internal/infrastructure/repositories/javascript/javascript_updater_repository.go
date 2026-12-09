@@ -589,20 +589,22 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 //   - ncu runs with --peer, which holds a package back to what its dependents'
 //     peer ranges accept, unless a .ncurc file of the repository decides `peer`
 //     itself -- a command-line flag would override the file.
-//   - package.json and package-lock.json are recorded before ncu runs. When the
-//     raised package.json changed and npm install fails, both are put back and
+//   - package.json and package-lock.json are recorded before ncu runs. When
+//     package.json changed and npm install fails, both are put back and
 //     the script fails with the tail of the install output, so the run reports
 //     the failure instead of committing a manifest its lockfile does not match.
 func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString(`        NCU_PEER_FLAG="--peer"
         for NCU_RC in .ncurc .ncurc.json .ncurc.yaml .ncurc.yml .ncurc.js .ncurc.cjs .ncurc.mjs; do
-            if [ -f "$NCU_RC" ] && grep -q 'peer' "$NCU_RC"; then
+            if [ -f "$NCU_RC" ] && grep -Eq '(^|[^[:alnum:]_-])["'"'"']?peer["'"'"']?[[:space:]]*:' "$NCU_RC"; then
                 echo "Leaving the peer-dependency check to $NCU_RC"
                 NCU_PEER_FLAG=""
             fi
         done
         NPM_SNAPSHOT_DIR="$(mktemp -d)"
-        cp package.json "$NPM_SNAPSHOT_DIR/package.json"
+        if [ -f package.json ]; then
+            cp package.json "$NPM_SNAPSHOT_DIR/package.json"
+        fi
         if [ -f package-lock.json ]; then
             cp package-lock.json "$NPM_SNAPSHOT_DIR/package-lock.json"
         fi
@@ -620,7 +622,7 @@ func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString(`        NPM_INSTALL_LOG="$NPM_SNAPSHOT_DIR/npm-install.log"
         if npm install > "$NPM_INSTALL_LOG" 2>&1; then
             cat "$NPM_INSTALL_LOG"
-        elif cmp -s package.json "$NPM_SNAPSHOT_DIR/package.json"; then
+        elif [ ! -f "$NPM_SNAPSHOT_DIR/package.json" ] || cmp -s package.json "$NPM_SNAPSHOT_DIR/package.json"; then
             cat "$NPM_INSTALL_LOG"
             echo "WARNING: npm install had some errors (continuing anyway)"
         else

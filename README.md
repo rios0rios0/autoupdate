@@ -280,8 +280,8 @@ committed lockfile does not match, which is what makes the repository's next `np
 
 - **Peer ranges are respected.** npm-check-updates runs with `--peer`, so a package is raised only as
   far as the peer ranges of the packages that depend on it accept. A `.ncurc` file (`.ncurc`,
-  `.ncurc.json`, `.ncurc.yaml`, `.ncurc.yml`, `.ncurc.js`, `.ncurc.cjs` or `.ncurc.mjs`) that mentions
-  `peer` decides instead: write `peer: false` there to raise every package to its latest release. A
+  `.ncurc.json`, `.ncurc.yaml`, `.ncurc.yml`, `.ncurc.js`, `.ncurc.cjs` or `.ncurc.mjs`) that sets the
+  `peer` option decides instead: write `peer: false` there to raise every package to its latest release. A
   flag on the command line would override the file, so it is only passed when the file says nothing.
 - **A failed lockfile refresh commits nothing.** When `npm install` cannot resolve the raised
   `package.json` (`ERESOLVE`), `package.json` and `package-lock.json` are put back as they were, the

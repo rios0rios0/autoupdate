@@ -616,7 +616,7 @@ Three of those deserve a note. **yarn** is decided at run time, because Berry re
 knows which is installed. **npm** has no built-in range-raiser at all, so `npm-check-updates`
 is fetched with `npx --yes` and a failure degrades to the plain `npm update` -- an offline
 runner gets a smaller upgrade rather than none. ncu ignores peer ranges unless asked, so it
-runs with `--peer` unless a `.ncurc*` file of the repository mentions `peer` (a CLI flag would
+runs with `--peer` unless a `.ncurc*` file of the repository sets the `peer` option (a CLI flag would
 override the file); and `writeNpmMajorUpgradeCommands` snapshots `package.json` and
 `package-lock.json` before ncu, so when the raised manifest cannot be installed (ERESOLVE) it
 restores both, prints the install tail and `JS_LOCKFILE_REFRESH_FAILED=true`, and exits 1 --

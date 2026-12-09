@@ -114,6 +114,23 @@ func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 		assert.Contains(t, output, "WARNING: npm install had some errors (continuing anyway)")
 		assert.NotContains(t, output, lockfileRefreshFailed)
 	})
+	t.Run("should carry on as before when the repository has no package.json at its root", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- detection also accepts other markers, such as tsconfig.json,
+		// and such a repository still gets its Node.js and Dockerfile bumps
+		repoDir := t.TempDir()
+		writeFile(t, repoDir, "tsconfig.json", "{}\n")
+		stubs := npmToolchainStubs(t, npmStubs{installFails: true})
+
+		// when
+		output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
+
+		// then
+		require.NoError(t, err, "script failed:\n%s", output)
+		assert.NoFileExists(t, filepath.Join(repoDir, "package.json"))
+		assert.NotContains(t, output, lockfileRefreshFailed)
+	})
 }
 
 func TestNpmLockfileRefreshInCloneScript(t *testing.T) {
@@ -180,6 +197,12 @@ func TestNpmCheckUpdatesPeerFlag(t *testing.T) {
 			name:     "should ask ncu to respect peer ranges when the repository's .ncurc does not mention them",
 			rcFile:   ".ncurc.yml",
 			rcBody:   "reject:\n  - typescript\n",
+			wantPeer: true,
+		},
+		{
+			name:     "should ask ncu to respect peer ranges when the .ncurc only names the peer dependency type",
+			rcFile:   ".ncurc.yml",
+			rcBody:   "dep: prod,dev,peer\n",
 			wantPeer: true,
 		},
 		{
