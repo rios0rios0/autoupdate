@@ -28,6 +28,15 @@ const (
 	// "the version pin moved" marker after.
 	nodeVersionMarker = "NODE_VERSION"
 
+	// lockfileRefreshFailedMarker is echoed by the npm upgrade when npm install
+	// could not refresh the lockfile against the raised package.json, right
+	// before the script restores both files and fails.
+	lockfileRefreshFailedMarker = "JS_LOCKFILE_REFRESH_FAILED=true"
+
+	// npmInstallTailLines is how much of a failed npm install the script
+	// repeats, enough for an ERESOLVE report to name both sides of the conflict.
+	npmInstallTailLines = "40"
+
 	// Package manager identifiers.
 	pkgMgrPnpm = "pnpm"
 	pkgMgrYarn = "yarn"
@@ -561,12 +570,46 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString("        fi\n")
 	sb.WriteString("        ;;\n")
 	sb.WriteString("    *)\n")
-	// ncu rewrites the ranges in package.json; npm install then refreshes the
-	// lockfile against them. When ncu cannot be fetched the plain update still
-	// runs, so the result is a smaller upgrade rather than none.
+	writeNpmMajorUpgradeCommands(sb)
+	sb.WriteString("        ;;\n")
+	sb.WriteString("esac\n\n")
+}
+
+// writeNpmMajorUpgradeCommands emits the npm arm of the range-raising variant.
+//
+// ncu rewrites the ranges in package.json; npm install then refreshes the
+// lockfile against them. When ncu cannot be fetched the plain update still
+// runs, so the result is a smaller upgrade rather than none.
+//
+// ncu ignores peer-dependency ranges unless asked, so it can raise a package
+// past what another one's peer range accepts. npm install then refuses the tree
+// (ERESOLVE), and committing the raised package.json beside the old lockfile
+// would break the repository's next `npm ci`. Two things prevent that:
+//
+//   - ncu runs with --peer, which holds a package back to what its dependents'
+//     peer ranges accept, unless a .ncurc file of the repository decides `peer`
+//     itself -- a command-line flag would override the file.
+//   - package.json and package-lock.json are recorded before ncu runs. When the
+//     raised package.json changed and npm install fails, both are put back and
+//     the script fails with the tail of the install output, so the run reports
+//     the failure instead of committing a manifest its lockfile does not match.
+func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
+	sb.WriteString(`        NCU_PEER_FLAG="--peer"
+        for NCU_RC in .ncurc .ncurc.json .ncurc.yaml .ncurc.yml .ncurc.js .ncurc.cjs .ncurc.mjs; do
+            if [ -f "$NCU_RC" ] && grep -q 'peer' "$NCU_RC"; then
+                echo "Leaving the peer-dependency check to $NCU_RC"
+                NCU_PEER_FLAG=""
+            fi
+        done
+        NPM_SNAPSHOT_DIR="$(mktemp -d)"
+        cp package.json "$NPM_SNAPSHOT_DIR/package.json"
+        if [ -f package-lock.json ]; then
+            cp package-lock.json "$NPM_SNAPSHOT_DIR/package-lock.json"
+        fi
+`)
 	sb.WriteString("        echo \"Raising package.json ranges with npm-check-updates...\"\n")
 	sb.WriteString(
-		"        npx --yes npm-check-updates -u 2>&1 || " +
+		"        npx --yes npm-check-updates -u ${NCU_PEER_FLAG} 2>&1 || " +
 			"echo \"WARNING: npm-check-updates unavailable, falling back to npm update\"\n",
 	)
 	sb.WriteString("        echo \"Running npm update...\"\n")
@@ -574,10 +617,30 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 		"        npm update 2>&1 || " +
 			"echo \"WARNING: npm update had some errors (continuing anyway)\"\n",
 	)
-	sb.WriteString("        npm install 2>&1 || " +
-		"echo \"WARNING: npm install had some errors (continuing anyway)\"\n")
-	sb.WriteString("        ;;\n")
-	sb.WriteString("esac\n\n")
+	sb.WriteString(`        NPM_INSTALL_LOG="$NPM_SNAPSHOT_DIR/npm-install.log"
+        if npm install > "$NPM_INSTALL_LOG" 2>&1; then
+            cat "$NPM_INSTALL_LOG"
+        elif cmp -s package.json "$NPM_SNAPSHOT_DIR/package.json"; then
+            cat "$NPM_INSTALL_LOG"
+            echo "WARNING: npm install had some errors (continuing anyway)"
+        else
+            echo "ERROR: npm install could not refresh package-lock.json against the raised package.json ranges"
+            echo "--- last ` + npmInstallTailLines + ` lines of npm install ---"
+            tail -n ` + npmInstallTailLines + ` "$NPM_INSTALL_LOG"
+            echo "---"
+            echo "Restoring package.json and package-lock.json: a raised manifest beside a stale lockfile breaks npm ci"
+            cp "$NPM_SNAPSHOT_DIR/package.json" package.json
+            if [ -f "$NPM_SNAPSHOT_DIR/package-lock.json" ]; then
+                cp "$NPM_SNAPSHOT_DIR/package-lock.json" package-lock.json
+            else
+                rm -f package-lock.json
+            fi
+            rm -rf "$NPM_SNAPSHOT_DIR"
+            echo "` + lockfileRefreshFailedMarker + `"
+            exit 1
+        fi
+        rm -rf "$NPM_SNAPSHOT_DIR"
+`)
 }
 
 func writeDockerfileUpdate(sb *strings.Builder) {

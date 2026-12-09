@@ -1,0 +1,3 @@
+kind: 'Changed'
+body: 'changed the JavaScript updater to run `npm-check-updates` with `--peer`, so an npm package is raised only as far as the peer ranges of its dependents accept, unless a `.ncurc` file of the repository mentions `peer` and decides it itself'
+time: '2026-12-09T18:27:43.712302214Z'
