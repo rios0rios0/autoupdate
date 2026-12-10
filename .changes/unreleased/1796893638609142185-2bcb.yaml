@@ -1,0 +1,3 @@
+kind: 'Changed'
+body: 'changed the Go modules `golang.org/x/text` from `v0.44.0` to `v0.45.0` and `golang.org/x/tools` from `v0.53.0` to `v0.54.0`'
+time: '2026-12-10T09:07:18.609142185Z'
