@@ -607,7 +607,7 @@ major on its own. Each ecosystem needed a different one:
 | `python` (PDM) | `pdm update --unconstrained` | `pdm update` |
 | `javascript` (pnpm) | `pnpm update --latest` | `pnpm update` |
 | `javascript` (yarn) | `up '*'` / `upgrade --latest` | `yarn upgrade` |
-| `javascript` (npm) | `npm-check-updates -u` then install | `npm update` |
+| `javascript` (npm) | `npm-check-updates -u --peer` then install | `npm update` |
 | `ruby` (gems) | `~>` bounds raised around `bundle update` | `bundle update --minor` |
 | `java` | `-DallowMajorUpdates=true` | `-DallowMajorUpdates=false` |
 
@@ -615,7 +615,15 @@ Three of those deserve a note. **yarn** is decided at run time, because Berry re
 `upgrade` with `up` and only Classic understands `--latest`, and nothing on the Go side
 knows which is installed. **npm** has no built-in range-raiser at all, so `npm-check-updates`
 is fetched with `npx --yes` and a failure degrades to the plain `npm update` -- an offline
-runner gets a smaller upgrade rather than none. **ruby** is the one that needs the manifest
+runner gets a smaller upgrade rather than none. ncu ignores peer ranges unless asked, so it
+runs with `--peer` unless a `.ncurc*` file of the repository sets the `peer` option (a CLI flag would
+override the file); and `writeNpmMajorUpgradeCommands` snapshots `package.json` and
+`package-lock.json` before ncu, so when the raised manifest cannot be installed (ERESOLVE) it
+restores both, prints the install tail and `JS_LOCKFILE_REFRESH_FAILED=true`, and runs
+`npm update` again within the declared ranges -- a raised manifest beside a stale lockfile would
+break the repository's `npm ci`, and failing the updater instead would throw away the Node.js pin,
+the Dockerfile tags and every in-range update on every run while the packages conflict, so it
+degrades to the smaller upgrade the way **ruby** does below. **ruby** is the one that needs the manifest
 edited: bundler has no flag meaning "raise the Gemfile bounds", so `gem "rails", "~> 6.0"`
 would stay on 6.x for ever. `support.GemfileConstraintScript` works in two moves around
 `bundle update`. Before it, every pessimistic (`~>`) constraint on a `gem` line is widened

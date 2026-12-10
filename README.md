@@ -271,6 +271,26 @@ These are left alone, and never looked up:
   directory passes, which shows or checks the module rather than deploying it;
 - the image tags a release sets beside the chart, in `values` or `set`.
 
+## npm Upgrades and Peer Dependencies
+
+With majors allowed, an npm repository's ranges are raised by
+[npm-check-updates](https://github.com/raineorshine/npm-check-updates) and the lockfile is then
+refreshed with `npm install`. Two rules keep that pair from leaving a `package.json` that the
+committed lockfile does not match, which is what makes the repository's next `npm ci` fail:
+
+- **Peer ranges are respected.** npm-check-updates runs with `--peer`, so a package is raised only as
+  far as the peer ranges of the packages that depend on it accept. A `.ncurc` file (`.ncurc`,
+  `.ncurc.json`, `.ncurc.yaml`, `.ncurc.yml`, `.ncurc.js`, `.ncurc.cjs` or `.ncurc.mjs`) that sets the
+  `peer` option decides instead: write `peer: false` there to raise every package to its latest release. A
+  flag on the command line would override the file, so it is only passed when the file says nothing.
+- **A raise npm cannot install falls back to the declared ranges.** When `npm install` cannot
+  resolve the raised `package.json` (`ERESOLVE`), `package.json` and `package-lock.json` are put back
+  as they were, the last 40 lines of the install output are logged, and `npm update` runs again inside
+  the ranges the repository declares, as it does with majors refused. The pull request then carries
+  that smaller upgrade, beside the Node.js version and the `Dockerfile` tags, instead of no upgrade at
+  all, and the next run tries the raise again. An install that fails on a `package.json` nothing raised
+  is warned about and the run carries on, as before.
+
 ## Installation
 
 ### Quick Install (Recommended)
