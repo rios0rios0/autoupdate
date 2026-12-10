@@ -283,11 +283,13 @@ committed lockfile does not match, which is what makes the repository's next `np
   `.ncurc.json`, `.ncurc.yaml`, `.ncurc.yml`, `.ncurc.js`, `.ncurc.cjs` or `.ncurc.mjs`) that sets the
   `peer` option decides instead: write `peer: false` there to raise every package to its latest release. A
   flag on the command line would override the file, so it is only passed when the file says nothing.
-- **A failed lockfile refresh commits nothing.** When `npm install` cannot resolve the raised
-  `package.json` (`ERESOLVE`), `package.json` and `package-lock.json` are put back as they were, the
-  last 40 lines of the install output are logged, and the repository's upgrade is reported as failed,
-  like any other updater failure. No branch or pull request is created for it. An install that fails
-  on a `package.json` nothing raised is warned about and the run carries on, as before.
+- **A raise npm cannot install falls back to the declared ranges.** When `npm install` cannot
+  resolve the raised `package.json` (`ERESOLVE`), `package.json` and `package-lock.json` are put back
+  as they were, the last 40 lines of the install output are logged, and `npm update` runs again inside
+  the ranges the repository declares, as it does with majors refused. The pull request then carries
+  that smaller upgrade, beside the Node.js version and the `Dockerfile` tags, instead of no upgrade at
+  all, and the next run tries the raise again. An install that fails on a `package.json` nothing raised
+  is warned about and the run carries on, as before.
 
 ## Installation
 

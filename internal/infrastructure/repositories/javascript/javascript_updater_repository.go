@@ -29,8 +29,9 @@ const (
 	nodeVersionMarker = "NODE_VERSION"
 
 	// lockfileRefreshFailedMarker is echoed by the npm upgrade when npm install
-	// could not refresh the lockfile against the raised package.json, right
-	// before the script restores both files and fails.
+	// could not refresh the lockfile against the raised package.json, once the
+	// script has restored both files and before it upgrades within the declared
+	// ranges instead.
 	lockfileRefreshFailedMarker = "JS_LOCKFILE_REFRESH_FAILED=true"
 
 	// npmInstallTailLines is how much of a failed npm install the script
@@ -590,9 +591,16 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 //     peer ranges accept, unless a .ncurc file of the repository decides `peer`
 //     itself -- a command-line flag would override the file.
 //   - package.json and package-lock.json are recorded before ncu runs. When
-//     package.json changed and npm install fails, both are put back and
-//     the script fails with the tail of the install output, so the run reports
-//     the failure instead of committing a manifest its lockfile does not match.
+//     package.json changed and npm install fails, both are put back, the tail
+//     of the install output is logged, and npm update runs again inside the
+//     ranges the repository declares -- the upgrade a run refusing majors
+//     makes. A conflict between new majors then degrades to that smaller
+//     upgrade, as the Ruby updater's widened resolution does, rather than
+//     failing the script: that would throw away the Node.js pin, the
+//     Dockerfile tags and every in-range update with it, on every run for as
+//     long as the published packages conflict. Like that upgrade, the retry
+//     only warns when it fails, since what it leaves is a package.json nothing
+//     raised.
 func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString(`        NCU_PEER_FLAG="--peer"
         for NCU_RC in .ncurc .ncurc.json .ncurc.yaml .ncurc.yml .ncurc.js .ncurc.cjs .ncurc.mjs; do
@@ -626,7 +634,7 @@ func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
             cat "$NPM_INSTALL_LOG"
             echo "WARNING: npm install had some errors (continuing anyway)"
         else
-            echo "ERROR: npm install could not refresh package-lock.json against the raised package.json ranges"
+            echo "WARNING: npm install could not refresh package-lock.json against the raised package.json ranges"
             echo "--- last ` + npmInstallTailLines + ` lines of npm install ---"
             tail -n ` + npmInstallTailLines + ` "$NPM_INSTALL_LOG"
             echo "---"
@@ -637,9 +645,9 @@ func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
             else
                 rm -f package-lock.json
             fi
-            rm -rf "$NPM_SNAPSHOT_DIR"
             echo "` + lockfileRefreshFailedMarker + `"
-            exit 1
+            echo "Running npm update within the declared ranges instead..."
+            npm update 2>&1 || echo "WARNING: npm update had some errors (continuing anyway)"
         fi
         rm -rf "$NPM_SNAPSHOT_DIR"
 `)

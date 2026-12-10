@@ -619,8 +619,11 @@ runner gets a smaller upgrade rather than none. ncu ignores peer ranges unless a
 runs with `--peer` unless a `.ncurc*` file of the repository sets the `peer` option (a CLI flag would
 override the file); and `writeNpmMajorUpgradeCommands` snapshots `package.json` and
 `package-lock.json` before ncu, so when the raised manifest cannot be installed (ERESOLVE) it
-restores both, prints the install tail and `JS_LOCKFILE_REFRESH_FAILED=true`, and exits 1 --
-a raised manifest beside a stale lockfile would break the repository's `npm ci`. **ruby** is the one that needs the manifest
+restores both, prints the install tail and `JS_LOCKFILE_REFRESH_FAILED=true`, and runs
+`npm update` again within the declared ranges -- a raised manifest beside a stale lockfile would
+break the repository's `npm ci`, and failing the updater instead would throw away the Node.js pin,
+the Dockerfile tags and every in-range update on every run while the packages conflict, so it
+degrades to the smaller upgrade the way **ruby** does below. **ruby** is the one that needs the manifest
 edited: bundler has no flag meaning "raise the Gemfile bounds", so `gem "rails", "~> 6.0"`
 would stay on 6.x for ever. `support.GemfileConstraintScript` works in two moves around
 `bundle update`. Before it, every pessimistic (`~>`) constraint on a `gem` line is widened

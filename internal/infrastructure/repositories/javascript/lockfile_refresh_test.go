@@ -18,60 +18,107 @@ import (
 // managed to refresh against it. ncu ignores peer-dependency ranges unless asked,
 // so it can raise a package past what another one's peer range accepts; npm
 // install then fails with ERESOLVE, and a raised package.json committed beside
-// the old lockfile breaks the repository's next `npm ci`.
+// the old lockfile breaks the repository's next `npm ci`. When that happens the
+// upgrade degrades to the one inside the declared ranges, so the rest of what
+// the run upgrades still reaches the repository.
 //
 // The scripts run for real, with stand-ins for `npx` and `npm` on PATH.
 
 const (
-	originalManifest = `{"name":"demo","version":"1.0.0","dependencies":{"peer-host":"1.0.0","peer-guest":"1.0.0"}}` + "\n"
-	raisedManifest   = `{"name":"demo","version":"1.0.0","dependencies":{"peer-host":"1.0.0","peer-guest":"2.0.0"}}` + "\n"
+	originalManifest = `{"name":"demo","version":"1.0.0",` +
+		`"dependencies":{"peer-host":"^1.0.0","peer-guest":"^1.0.0"}}` + "\n"
+	raisedManifest = `{"name":"demo","version":"1.0.0",` +
+		`"dependencies":{"peer-host":"^1.0.0","peer-guest":"^2.0.0"}}` + "\n"
 	originalLockfile = `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/peer-guest":{"version":"1.0.0"}}}` + "\n"
-	refreshedLock    = `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/peer-guest":{"version":"2.0.0"}}}` + "\n"
+	// inRangeLock is what `npm update` writes inside the declared ^1.0.0.
+	inRangeLock   = `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/peer-guest":{"version":"1.4.0"}}}` + "\n"
+	refreshedLock = `{"name":"demo","lockfileVersion":3,"packages":{"node_modules/peer-guest":{"version":"2.0.0"}}}` + "\n"
 
 	lockfileRefreshFailed = "JS_LOCKFILE_REFRESH_FAILED=true"
 	upgradeBranch         = "chore/upgrade-js-deps"
+
+	// The Node.js pin a repository holds and the release the feed reports.
+	pinnedNodeVersion = "20.11.0"
+	latestNodeVersion = "22.12.0"
 )
 
 func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should restore package.json and the lockfile and fail when npm install fails", func(t *testing.T) {
+	t.Run(
+		"should restore package.json and the lockfile and upgrade within the declared ranges "+
+			"when npm install refuses the raised ones",
+		func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			repoDir := t.TempDir()
+			writeFile(t, repoDir, "package.json", originalManifest)
+			writeFile(t, repoDir, "package-lock.json", originalLockfile)
+			stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, peerConflict: true})
+
+			// when
+			output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
+
+			// then
+			require.NoError(t, err, "a conflict between new majors must not fail the updater:\n%s", output)
+			assert.JSONEq(t, originalManifest, readFile(t, repoDir, "package.json"))
+			assert.JSONEq(t, inRangeLock, readFile(t, repoDir, "package-lock.json"),
+				"the update inside the declared ranges must run against the restored files and be kept")
+			assert.Contains(t, output, lockfileRefreshFailed)
+			assert.Contains(t, output, "npm error ERESOLVE unable to resolve dependency tree")
+			assert.Contains(t, output, "last 40 lines of npm install")
+			assert.NotContains(t, output, "npm http fetch 1 ", "only the tail of the install output is repeated")
+		},
+	)
+
+	t.Run(
+		"should keep the Node.js version and the Dockerfile tags when npm install refuses the raised ranges",
+		func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			repoDir := t.TempDir()
+			writeFile(t, repoDir, "package.json", originalManifest)
+			writeFile(t, repoDir, "package-lock.json", originalLockfile)
+			writeFile(t, repoDir, ".nvmrc", pinnedNodeVersion+"\n")
+			writeFile(t, repoDir, "Dockerfile", "FROM node:"+pinnedNodeVersion+"-alpine\n")
+			stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, peerConflict: true})
+
+			// when
+			output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true),
+				append(stubEnv(stubs), "NODE_VERSION="+latestNodeVersion)...)
+
+			// then
+			require.NoError(t, err, "script failed:\n%s", output)
+			assert.Contains(t, output, lockfileRefreshFailed)
+			assert.Equal(t, latestNodeVersion+"\n", readFile(t, repoDir, ".nvmrc"))
+			assert.Equal(t, "FROM node:"+latestNodeVersion+"-alpine\n", readFile(t, repoDir, "Dockerfile"))
+			assert.JSONEq(t, originalManifest, readFile(t, repoDir, "package.json"))
+		},
+	)
+
+	t.Run("should remove a lockfile the failed install created", func(t *testing.T) {
 		t.Parallel()
 
-		// given
+		// given -- npm fails whatever package.json says, so the update inside the
+		// declared ranges writes nothing either and only the restore can remove
+		// what the failed install left behind
 		repoDir := t.TempDir()
 		writeFile(t, repoDir, "package.json", originalManifest)
-		writeFile(t, repoDir, "package-lock.json", originalLockfile)
-		stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, installFails: true})
+		stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, registryUnreachable: true})
 
 		// when
 		output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
 
 		// then
-		require.Error(t, err, "the script must fail so the run reports the repository as failed")
-		assert.JSONEq(t, originalManifest, readFile(t, repoDir, "package.json"))
-		assert.JSONEq(t, originalLockfile, readFile(t, repoDir, "package-lock.json"))
-		assert.Contains(t, output, lockfileRefreshFailed)
-		assert.Contains(t, output, "npm error code ERESOLVE")
-		assert.Contains(t, output, "last 40 lines of npm install")
-		assert.NotContains(t, output, "npm http fetch 1 ", "only the tail of the install output is repeated")
-	})
-
-	t.Run("should remove a lockfile the failed install created", func(t *testing.T) {
-		t.Parallel()
-
-		// given
-		repoDir := t.TempDir()
-		writeFile(t, repoDir, "package.json", originalManifest)
-		stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, installFails: true})
-
-		// when
-		_, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
-
-		// then
-		require.Error(t, err)
+		require.NoError(t, err, "script failed:\n%s", output)
 		assert.JSONEq(t, originalManifest, readFile(t, repoDir, "package.json"))
 		assert.NoFileExists(t, filepath.Join(repoDir, "package-lock.json"))
+		_, afterRestore, restored := strings.Cut(output, lockfileRefreshFailed)
+		require.True(t, restored, "the restore must have run:\n%s", output)
+		assert.Contains(t, afterRestore, "WARNING: npm update had some errors (continuing anyway)",
+			"a failed update inside the declared ranges is warned about, like the one a run refusing majors makes")
 	})
 
 	t.Run(
@@ -104,7 +151,7 @@ func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 		repoDir := t.TempDir()
 		writeFile(t, repoDir, "package.json", originalManifest)
 		writeFile(t, repoDir, "package-lock.json", originalLockfile)
-		stubs := npmToolchainStubs(t, npmStubs{installFails: true})
+		stubs := npmToolchainStubs(t, npmStubs{registryUnreachable: true})
 
 		// when
 		output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
@@ -114,6 +161,7 @@ func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 		assert.Contains(t, output, "WARNING: npm install had some errors (continuing anyway)")
 		assert.NotContains(t, output, lockfileRefreshFailed)
 	})
+
 	t.Run("should carry on as before when the repository has no package.json at its root", func(t *testing.T) {
 		t.Parallel()
 
@@ -121,7 +169,7 @@ func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 		// and such a repository still gets its Node.js and Dockerfile bumps
 		repoDir := t.TempDir()
 		writeFile(t, repoDir, "tsconfig.json", "{}\n")
-		stubs := npmToolchainStubs(t, npmStubs{installFails: true})
+		stubs := npmToolchainStubs(t, npmStubs{registryUnreachable: true})
 
 		// when
 		output, err := runJSScript(t, repoDir, jsUpdater.BuildBatchJSScript(true), stubEnv(stubs)...)
@@ -136,33 +184,40 @@ func TestNpmLockfileRefreshInBatchScript(t *testing.T) {
 func TestNpmLockfileRefreshInCloneScript(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should push no commit when npm install fails on the raised package.json", func(t *testing.T) {
-		t.Parallel()
+	t.Run(
+		"should push the upgrade within the declared ranges and the Node.js version "+
+			"when npm install refuses the raised ones",
+		func(t *testing.T) {
+			t.Parallel()
 
-		// given
-		remote, defaultBranch := seedRemote(t)
-		stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, installFails: true})
-		cloneDir := filepath.Join(t.TempDir(), "repo")
-		params := cloneUpgradeParams(remote, defaultBranch)
+			// given
+			remote, defaultBranch := seedRemote(t, map[string]string{".nvmrc": pinnedNodeVersion + "\n"})
+			stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true, peerConflict: true})
+			cloneDir := filepath.Join(t.TempDir(), "repo")
+			params := cloneUpgradeParams(remote, defaultBranch)
+			params.NodeVersion = latestNodeVersion
 
-		// when
-		output, err := runJSScript(t, t.TempDir(), jsUpdater.BuildUpgradeScript(params, ""),
-			append(jsUpdater.BuildEnv(params, cloneDir), stubEnv(stubs)...)...)
+			// when
+			output, err := runJSScript(t, t.TempDir(), jsUpdater.BuildUpgradeScript(params, ""),
+				append(jsUpdater.BuildEnv(params, cloneDir), stubEnv(stubs)...)...)
 
-		// then
-		require.Error(t, err)
-		assert.Contains(t, output, lockfileRefreshFailed)
-		assert.NotContains(t, output, "CHANGES_PUSHED=true")
-		assert.False(t, remoteHasBranch(t, remote, upgradeBranch), "no branch may reach the remote")
-		assert.JSONEq(t, originalManifest, readFile(t, cloneDir, "package.json"))
-		assert.JSONEq(t, originalLockfile, readFile(t, cloneDir, "package-lock.json"))
-	})
+			// then
+			require.NoError(t, err, "script failed:\n%s", output)
+			assert.Contains(t, output, lockfileRefreshFailed)
+			assert.Contains(t, output, "CHANGES_PUSHED=true")
+			require.True(t, remoteHasBranch(t, remote, upgradeBranch), "the upgrade branch must reach the remote")
+			assert.JSONEq(t, originalManifest, gitShow(t, remote, upgradeBranch+":package.json"),
+				"a raised package.json its lockfile does not match must never be pushed")
+			assert.JSONEq(t, inRangeLock, gitShow(t, remote, upgradeBranch+":package-lock.json"))
+			assert.Equal(t, latestNodeVersion+"\n", gitShow(t, remote, upgradeBranch+":.nvmrc"))
+		},
+	)
 
 	t.Run("should commit and push the raised package.json with its refreshed lockfile", func(t *testing.T) {
 		t.Parallel()
 
 		// given
-		remote, defaultBranch := seedRemote(t)
+		remote, defaultBranch := seedRemote(t, nil)
 		stubs := npmToolchainStubs(t, npmStubs{raisesManifest: true})
 		cloneDir := filepath.Join(t.TempDir(), "repo")
 		params := cloneUpgradeParams(remote, defaultBranch)
@@ -251,17 +306,22 @@ func TestNpmCheckUpdatesPeerFlag(t *testing.T) {
 
 // npmStubs says how the stand-ins for npx and npm behave.
 type npmStubs struct {
-	// raisesManifest makes `npx npm-check-updates -u` raise a range in package.json.
+	// raisesManifest makes `npx npm-check-updates -u` raise peer-guest to ^2.0.0.
 	raisesManifest bool
-	// installFails makes `npm install` fail the way an ERESOLVE does, after a
-	// long output and a half-written lockfile.
-	installFails bool
+	// peerConflict makes `npm update` and `npm install` refuse the raised range
+	// the way an ERESOLVE does -- install after a long output and a half-written
+	// lockfile -- while the declared ranges still resolve.
+	peerConflict bool
+	// registryUnreachable makes `npm update` and `npm install` fail whatever
+	// package.json says, as when the runner cannot reach the registry.
+	registryUnreachable bool
 }
 
 // npmToolchainStubs lays out an `npx` that records its arguments and plays
-// npm-check-updates, and an `npm` whose `update` changes nothing and whose
-// `install` refreshes the lockfile or fails, as configured. It returns the
-// directory holding them, which is also where npx writes npx.args.
+// npm-check-updates, and an `npm` that, unless it refuses as configured,
+// resolves package.json into a lockfile: `update` within the declared ranges,
+// both commands against the raised one. It returns the directory holding them,
+// which is also where npx writes npx.args.
 func npmToolchainStubs(t *testing.T, stubs npmStubs) string {
 	t.Helper()
 
@@ -273,16 +333,33 @@ func npmToolchainStubs(t *testing.T, stubs npmStubs) string {
 	}
 	writeExecutable(t, dir, "npx", npx)
 
-	install := "printf '%s' '" + refreshedLock + "' > package-lock.json\n"
-	if stubs.installFails {
-		install = "for i in $(seq 1 80); do echo \"npm http fetch $i \"; done\n" +
-			"echo '{\"half\":' > package-lock.json\n" +
-			"echo 'npm error code ERESOLVE'\n" +
-			"echo 'npm error ERESOLVE unable to resolve dependency tree'\n" +
-			"exit 1\n"
+	refuses, errorCode, errorText := "false", "ERESOLVE", "ERESOLVE unable to resolve dependency tree"
+	switch {
+	case stubs.registryUnreachable:
+		refuses, errorCode, errorText = "true", "E401", "Unable to authenticate"
+	case stubs.peerConflict:
+		refuses = "raised"
 	}
-	writeExecutable(t, dir, "npm", "#!/bin/bash\ncase \"$1\" in\n"+
-		"    install)\n"+install+"        ;;\n"+
+
+	writeExecutable(t, dir, "npm", "#!/bin/bash\n"+
+		"raised() { grep -qF '\"peer-guest\":\"^2.0.0\"' package.json 2>/dev/null; }\n"+
+		"refuses() { "+refuses+"; }\n"+
+		"case \"$1\" in\n"+
+		"    update)\n"+
+		"        if refuses; then echo 'npm error code "+errorCode+"'; exit 1; fi\n"+
+		"        if raised; then printf '%s' '"+refreshedLock+"' > package-lock.json\n"+
+		"        elif [ -f package.json ]; then printf '%s' '"+inRangeLock+"' > package-lock.json; fi\n"+
+		"        ;;\n"+
+		"    install)\n"+
+		"        if refuses; then\n"+
+		"            for i in $(seq 1 80); do echo \"npm http fetch $i \"; done\n"+
+		"            echo '{\"half\":' > package-lock.json\n"+
+		"            echo 'npm error code "+errorCode+"'\n"+
+		"            echo 'npm error "+errorText+"'\n"+
+		"            exit 1\n"+
+		"        fi\n"+
+		"        if raised; then printf '%s' '"+refreshedLock+"' > package-lock.json; fi\n"+
+		"        ;;\n"+
 		"    *) exit 0 ;;\n"+
 		"esac\n")
 
@@ -318,16 +395,20 @@ func runJSScript(t *testing.T, dir, script string, env ...string) (string, error
 	return string(output), err
 }
 
-// seedRemote creates a bare repository holding package.json and its lockfile on
-// its default branch, and returns its file:// URL and that branch's name.
-func seedRemote(t *testing.T) (string, string) {
+// seedRemote creates a bare repository holding package.json, its lockfile and
+// the extra files on its default branch, and returns its file:// URL and that
+// branch's name.
+func seedRemote(t *testing.T, extra map[string]string) (string, string) {
 	t.Helper()
 
 	seed := t.TempDir()
 	writeFile(t, seed, "package.json", originalManifest)
 	writeFile(t, seed, "package-lock.json", originalLockfile)
+	for name, content := range extra {
+		writeFile(t, seed, name, content)
+	}
 	git(t, seed, "init", "--initial-branch=main")
-	git(t, seed, "add", "package.json", "package-lock.json")
+	git(t, seed, "add", ".")
 	git(t, seed, "commit", "-m", "initial commit")
 
 	bare := filepath.Join(t.TempDir(), "remote.git")
