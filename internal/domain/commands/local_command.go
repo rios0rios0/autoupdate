@@ -600,7 +600,7 @@ func (it *LocalCommand) createLocalPRForProject(
 		SourceBranch: "refs/heads/" + branchName,
 		TargetBranch: targetBranch,
 		Title:        prTitle,
-		Description:  prDesc,
+		Description:  support.FitPullRequestDescription(provider.Name(), prDesc),
 	})
 	if createErr != nil {
 		return fmt.Errorf("failed to create PR: %w", createErr)

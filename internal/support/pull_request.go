@@ -78,7 +78,7 @@ func OpenPullRequest(
 		SourceBranch: refsHeadsPrefix + spec.BranchName,
 		TargetBranch: TargetBranchRef(repo, opts),
 		Title:        spec.Title,
-		Description:  spec.Description,
+		Description:  FitPullRequestDescription(provider.Name(), spec.Description),
 		AutoComplete: opts.AutoComplete,
 	})
 	if err != nil {
