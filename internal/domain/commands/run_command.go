@@ -717,7 +717,7 @@ func (it *RunCommand) commitPushAndOpenPR(
 		SourceBranch: "refs/heads/" + branchName,
 		TargetBranch: resolveAggregateTargetBranch(repo, updaters),
 		Title:        nameSeparatePullRequest(buildAggregatePRTitle(applied), pass),
-		Description:  buildPassPRDescription(pass, applied),
+		Description:  support.FitPullRequestDescription(provider.Name(), buildPassPRDescription(pass, applied)),
 		// The updaters that ran for this pull request decide, not every applicable one:
 		// a separate pull request carries only the upgrades of the updaters that honour a
 		// path scope, so an updater that asked for auto-complete and contributed nothing to
@@ -725,8 +725,8 @@ func (it *RunCommand) commitPushAndOpenPR(
 		AutoComplete: anyAutoComplete(pass.updaters),
 	})
 	if createErr != nil {
-		logger.Errorf("[autoupdate] Failed to create PR for %s/%s: %v",
-			repo.Organization, repo.Name, createErr)
+		logger.Errorf("[autoupdate] Failed to create PR for %s/%s: %v (branch %s was pushed and has no pull request)",
+			repo.Organization, repo.Name, createErr, branchName)
 		return nil, 1
 	}
 
