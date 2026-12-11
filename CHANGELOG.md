@@ -22,6 +22,21 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-11
+
+### Changed
+
+- changed the Go modules `github.com/rios0rios0/cliforge` from `v0.5.4` to `v0.5.5`, `github.com/rios0rios0/gitforge/v4` from `v4.9.2` to `v4.9.3`, `github.com/rios0rios0/langforge` from `v1.1.14` to `v1.1.15`, `github.com/rios0rios0/testkit` from `v0.3.9` to `v0.3.10` and `gitlab.com/gitlab-org/api/client-go/v3` from `v3.62.0` to `v3.63.0`
+- changed the Go modules `golang.org/x/crypto` from `v0.60.0` to `v0.61.0`, `golang.org/x/mod` from `v0.43.0` to `v0.44.0`, `golang.org/x/net` from `v0.63.0` to `v0.65.0`, `golang.org/x/sys` from `v0.50.0` to `v0.51.0` and `golang.org/x/term` from `v0.48.0` to `v0.49.0`
+- changed the Go modules `golang.org/x/text` from `v0.44.0` to `v0.45.0` and `golang.org/x/tools` from `v0.53.0` to `v0.54.0`
+- changed the Go version from `1.27.4` to `1.27.5`
+- changed the JavaScript updater to run `npm-check-updates` with `--peer`, so an npm package is raised only as far as the peer ranges of its dependents accept, unless a `.ncurc` file of the repository sets the `peer` option itself
+
+### Fixed
+
+- fixed pull requests not being opened on Azure DevOps when the generated description went over its 4,000-character limit: the description is now cut on whole lines to fit, ending with a note saying how many lines and entries were left out, and the error logged for a failed creation names the pushed branch left without a pull request
+- fixed the JavaScript updater committing a `package.json` raised by `npm-check-updates` beside the old lockfile when `npm install` could not refresh it (for example `ERESOLVE` on a peer-dependency conflict), which broke the repository's next `npm ci`; it now restores `package.json` and `package-lock.json`, logs the tail of the install output and upgrades within the declared ranges instead, so the pull request still carries the in-range updates, the Node.js version and the `Dockerfile` tags
+
 ## [1.8.0] - 2026-12-07
 
 ### Added

@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed pull requests not being opened on Azure DevOps when the generated description went over its 4,000-character limit: the description is now cut on whole lines to fit, ending with a note saying how many lines and entries were left out, and the error logged for a failed creation names the pushed branch left without a pull request'
-time: '2026-12-11T17:49:32.489888175Z'
