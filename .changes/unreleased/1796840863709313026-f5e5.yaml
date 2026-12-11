@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed the JavaScript updater committing a `package.json` raised by `npm-check-updates` beside the old lockfile when `npm install` could not refresh it (for example `ERESOLVE` on a peer-dependency conflict), which broke the repository''s next `npm ci`; it now restores `package.json` and `package-lock.json`, logs the tail of the install output and upgrades within the declared ranges instead, so the pull request still carries the in-range updates, the Node.js version and the `Dockerfile` tags'
-time: '2026-12-09T18:27:43.709226967Z'
