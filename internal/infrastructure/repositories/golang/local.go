@@ -74,7 +74,8 @@ func RunLocalUpgrade(
 		logger.SetLevel(logger.DebugLevel)
 	}
 
-	vCtx, err := resolveLocalVersionContext(ctx, repoDir)
+	listTags := onceGolangTagLister(fetchGolangTags)
+	vCtx, err := resolveLocalVersionContext(ctx, repoDir, listTags)
 	if err != nil {
 		return nil, err
 	}
@@ -86,18 +87,24 @@ func RunLocalUpgrade(
 		return handleDryRun(vCtx, repoDir), nil
 	}
 
-	return executeLocalUpgrade(ctx, repoDir, vCtx, opts)
+	return executeLocalUpgrade(ctx, repoDir, vCtx, opts, listTags)
 }
 
-// resolveLocalVersionContext fetches the latest Go version and compares
-// it against the local go.mod to build a versionContext.
-func resolveLocalVersionContext(ctx context.Context, repoDir string) (*versionContext, error) {
+// resolveLocalVersionContext fetches the latest Go version, caps it at what
+// the repository's Dockerfile builders can build, and compares it against the
+// local go.mod to build a versionContext.
+func resolveLocalVersionContext(
+	ctx context.Context,
+	repoDir string,
+	listTags golangTagLister,
+) (*versionContext, error) {
 	fetcher := NewHTTPGoVersionFetcher(&http.Client{Timeout: goVersionTimeout})
 	latestGoVersion, err := fetcher.FetchLatestVersion(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch latest Go version: %w", err)
 	}
 	logger.Infof("[golang] Latest stable Go version: %s", latestGoVersion)
+	latestGoVersion = capGoVersionToBuilders(ctx, repoDir, latestGoVersion, listTags)
 
 	// Every module counts, not just the root one: the repository may have no
 	// root module at all, and a nested module may be the only stale one.
@@ -156,6 +163,7 @@ func executeLocalUpgrade(
 	repoDir string,
 	vCtx *versionContext,
 	opts LocalUpgradeOptions,
+	listTags golangTagLister,
 ) (*LocalResult, error) {
 	// --- Git Setup (go-git) ---
 	gitCtx, restore, err := gitlocal.PrepareBranch(repoDir, vCtx.BranchName, opts.PushAuth)
@@ -173,22 +181,11 @@ func executeLocalUpgrade(
 	goVersionUpdated := strings.Contains(outputStr, "GO_VERSION_UPDATED=true")
 
 	// Rewrite Dockerfile golang base-image tags in Go, verifying each target
-	// tag exists on Docker Hub (falling back to the closest published one)
-	// instead of blindly writing the go.dev version, which may not have a
-	// published image yet or may lack the requested Alpine variant.
+	// tag exists on Docker Hub instead of blindly writing the go.dev version,
+	// which may not have a published image yet or may lack the requested
+	// Alpine variant.
 	if goVersionUpdated {
-		dfChanged, dfErr := updateDockerfileGolangTags(
-			ctx, repoDir, vCtx.LatestVersion, fetchGolangTags,
-		)
-		switch {
-		case dfErr != nil:
-			logger.Warnf("[golang] Failed to update Dockerfile golang image tags: %v", dfErr)
-		case dfChanged:
-			logger.Infof(
-				"[golang] Updated Dockerfile golang base image tags to the closest published tags for Go %s",
-				vCtx.LatestVersion,
-			)
-		}
+		rewriteDockerfileGoTags(ctx, repoDir, vCtx.LatestVersion, listTags)
 	}
 
 	// Record the upgrade in the repository's changelog, naming what moved. The

@@ -30,7 +30,7 @@ func realisticGolangTags() []string {
 	}
 }
 
-func TestResolveClosestGolangTag(t *testing.T) {
+func TestResolveGolangTag(t *testing.T) {
 	t.Parallel()
 
 	t.Run("should return the exact tag when the target image is published", func(t *testing.T) {
@@ -40,7 +40,7 @@ func TestResolveClosestGolangTag(t *testing.T) {
 		tags := realisticGolangTags()
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "")
+		got, ok := golang.ResolveGolangTag(tags, "1.25.7", "")
 
 		// then
 		require.True(t, ok)
@@ -50,81 +50,146 @@ func TestResolveClosestGolangTag(t *testing.T) {
 	t.Run("should preserve the suffix when the exact suffixed image exists", func(t *testing.T) {
 		t.Parallel()
 
-		// given
+		// given — a newer Alpine release also carries the target, and must not win
 		tags := realisticGolangTags()
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "-alpine3.21")
+		got, ok := golang.ResolveGolangTag(tags, "1.25.7", "-alpine3.21")
 
 		// then
 		require.True(t, ok)
 		assert.Equal(t, "1.25.7-alpine3.21", got)
 	})
 
-	t.Run("should fall back to the closest published patch when the target patch lags", func(t *testing.T) {
+	t.Run("should move to the newest Alpine release carrying the target when the suffix lacks it", func(t *testing.T) {
 		t.Parallel()
 
-		// given — Docker Hub has not published 1.25.7-alpine3.21 yet
-		tags := []string{"1.25.6-alpine3.21", "1.25.5-alpine3.21", "1.24.9-alpine3.21"}
+		// given — the target is not published for the pinned Alpine release, only for newer ones
+		tags := []string{
+			"1.27.4-alpine3.23", "1.27.3-alpine3.23",
+			"1.27.5-alpine3.24", "1.27.5-alpine3.25", "1.27.4-alpine3.26",
+		}
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "-alpine3.21")
+		got, ok := golang.ResolveGolangTag(tags, "1.27.5", "-alpine3.23")
 
 		// then
 		require.True(t, ok)
-		assert.Equal(t, "1.25.6-alpine3.21", got)
+		assert.Equal(t, "1.27.5-alpine3.25", got)
 	})
 
-	t.Run("should leave unchanged when the requested Alpine variant was dropped", func(t *testing.T) {
+	t.Run("should compare Alpine releases as numbers, not strings", func(t *testing.T) {
 		t.Parallel()
 
-		// given — no 1.25.*-alpine3.20 exists (the reported bug)
+		// given — "3.9" sorts after "3.10" as a string
+		tags := []string{"1.27.5-alpine3.9", "1.27.5-alpine3.10"}
+
+		// when
+		got, ok := golang.ResolveGolangTag(tags, "1.27.5", "-alpine3.8")
+
+		// then
+		require.True(t, ok)
+		assert.Equal(t, "1.27.5-alpine3.10", got)
+	})
+
+	t.Run("should move a dropped Alpine variant to the newest Alpine release carrying the target", func(t *testing.T) {
+		t.Parallel()
+
+		// given — no 1.25.*-alpine3.20 exists
 		tags := realisticGolangTags()
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "-alpine3.20")
+		got, ok := golang.ResolveGolangTag(tags, "1.25.7", "-alpine3.20")
 
 		// then
-		assert.False(t, ok)
-		assert.Empty(t, got)
+		require.True(t, ok)
+		assert.Equal(t, "1.25.7-alpine3.22", got)
 	})
 
-	t.Run("should not cross the minor boundary when falling back", func(t *testing.T) {
+	t.Run("should never move to an older Alpine release or another Alpine major", func(t *testing.T) {
 		t.Parallel()
 
-		// given — only an older minor carries the suffix
-		tags := []string{"1.24.5-alpine3.20", "1.24.4-alpine3.20"}
+		// given — the target exists only for an older Alpine release and a different major
+		tags := []string{"1.27.5-alpine3.22", "1.27.5-alpine4.0", "1.27.4-alpine3.23"}
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "-alpine3.20")
+		got, ok := golang.ResolveGolangTag(tags, "1.27.5", "-alpine3.23")
 
 		// then
 		assert.False(t, ok)
 		assert.Empty(t, got)
 	})
 
-	t.Run("should never exceed the target version", func(t *testing.T) {
+	t.Run("should never resolve to a patch below the target", func(t *testing.T) {
+		t.Parallel()
+
+		// given — only lower patches of the target minor are published for the suffix
+		tags := []string{"1.27.4-alpine3.23", "1.27.3-alpine3.23", "1.27.4"}
+
+		// when
+		got, ok := golang.ResolveGolangTag(tags, "1.27.5", "-alpine3.23")
+
+		// then
+		assert.False(t, ok)
+		assert.Empty(t, got)
+	})
+
+	t.Run("should never resolve to a patch above the target", func(t *testing.T) {
 		t.Parallel()
 
 		// given — a newer patch than the target exists but must not be chosen
 		tags := []string{"1.25.9", "1.25.8", "1.25.5"}
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "")
+		got, ok := golang.ResolveGolangTag(tags, "1.25.7", "")
 
 		// then
-		require.True(t, ok)
-		assert.Equal(t, "1.25.5", got)
+		assert.False(t, ok)
+		assert.Empty(t, got)
 	})
 
-	t.Run("should return not-found when no published tag matches the suffix", func(t *testing.T) {
+	t.Run("should keep a Debian suffix rather than move to another release", func(t *testing.T) {
+		t.Parallel()
+
+		// given — the target is published for trixie but not for bookworm
+		tags := []string{"1.27.5-trixie", "1.27.4-bookworm"}
+
+		// when
+		got, ok := golang.ResolveGolangTag(tags, "1.27.5", "-bookworm")
+
+		// then
+		assert.False(t, ok)
+		assert.Empty(t, got)
+	})
+
+	t.Run("should resolve an empty or unversioned-Alpine suffix exactly as before", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		tags := realisticGolangTags()
+
+		// when
+		plain, plainOK := golang.ResolveGolangTag(tags, "1.25.7", "")
+		alpine, alpineOK := golang.ResolveGolangTag(tags, "1.25.7", "-alpine")
+		missing, missingOK := golang.ResolveGolangTag(tags, "1.25.8", "-alpine")
+
+		// then
+		require.True(t, plainOK)
+		assert.Equal(t, "1.25.7", plain)
+		require.True(t, alpineOK)
+		assert.Equal(t, "1.25.7-alpine", alpine)
+		assert.False(t, missingOK)
+		assert.Empty(t, missing)
+	})
+
+	t.Run("should return not-found when no published tag matches an unknown suffix", func(t *testing.T) {
 		t.Parallel()
 
 		// given
 		tags := []string{"1.25.7", "1.25.7-alpine"}
 
 		// when
-		got, ok := golang.ResolveClosestGolangTag(tags, "1.25.7", "-bookworm")
+		got, ok := golang.ResolveGolangTag(tags, "1.25.7", "-windowsservercore-ltsc2022")
 
 		// then
 		assert.False(t, ok)
@@ -186,7 +251,7 @@ func TestRewriteGolangTags(t *testing.T) {
 		assert.Contains(t, got, "FROM golang:1.25.7 AS builder")
 	})
 
-	t.Run("should preserve a suffix and fall back to the closest published patch", func(t *testing.T) {
+	t.Run("should leave the clause untouched rather than move to a lower patch", func(t *testing.T) {
 		t.Parallel()
 
 		// given — target 1.25.7-alpine3.21 not yet published, only 1.25.6 is
@@ -197,17 +262,32 @@ func TestRewriteGolangTags(t *testing.T) {
 		got := golang.RewriteGolangTags(content, "1.25.7", tags, "Dockerfile")
 
 		// then
-		assert.Equal(t, "FROM golang:1.25.6-alpine3.21\n", got)
+		assert.Equal(t, content, got, "a builder below the go directive fails the build")
 	})
 
-	t.Run("should leave the clause untouched when the target image does not exist", func(t *testing.T) {
+	t.Run("should move to a newer Alpine release when the pinned one lacks the target", func(t *testing.T) {
 		t.Parallel()
 
-		// given — dropped Alpine variant: no 1.25.*-alpine3.20 exists
-		content := "FROM golang:1.24.5-alpine3.20 AS builder\n"
+		// given — the reported case: 1.27.5 was never published for alpine3.23
+		content := "FROM golang:1.27.4-alpine3.23 AS builder\n"
+		tags := []string{"1.27.4-alpine3.23", "1.27.5-alpine3.24", "1.27.5-alpine3.25"}
 
 		// when
-		got := golang.RewriteGolangTags(content, "1.25.7", realisticGolangTags(), "Dockerfile")
+		got := golang.RewriteGolangTags(content, "1.27.5", tags, "Dockerfile")
+
+		// then
+		assert.Equal(t, "FROM golang:1.27.5-alpine3.25 AS builder\n", got)
+	})
+
+	t.Run("should leave the clause untouched when no tag of its family has the target", func(t *testing.T) {
+		t.Parallel()
+
+		// given — bookworm has no family to move within
+		content := "FROM golang:1.25.6-bookworm AS builder\n"
+		tags := []string{"1.25.6-bookworm", "1.25.7-trixie"}
+
+		// when
+		got := golang.RewriteGolangTags(content, "1.25.7", tags, "Dockerfile")
 
 		// then
 		assert.Equal(t, content, got, "must not point FROM at a non-existent image")
@@ -315,12 +395,12 @@ func TestUpdateDockerfileGolangTags(t *testing.T) {
 	t.Run("should leave files untouched when the target image does not exist", func(t *testing.T) {
 		t.Parallel()
 
-		// given — dropped Alpine variant
+		// given — no tag of the bookworm suffix carries the target
 		repoDir := t.TempDir()
-		original := "FROM golang:1.24.5-alpine3.20\n"
+		original := "FROM golang:1.25.6-bookworm\n"
 		writeFile(t, repoDir, "Dockerfile", original)
 		lister := func(context.Context) ([]string, error) {
-			return realisticGolangTags(), nil
+			return []string{"1.25.6-bookworm", "1.25.7"}, nil
 		}
 
 		// when

@@ -572,6 +572,14 @@ through `golang.org/x/mod/semver` directly, since they compare registry tags rat
 Terraform updater's image pins go through `support.IsNewerVersion` instead, because their tags can have
 four parts, which `semver` refuses (see "Image Pins in Terragrunt Files" below).
 
+The Go updater settles the Go version **before** its script writes `go.mod`:
+`capGoVersionToBuilders` lowers the go.dev version to the lowest Go shipped by any official `golang:`
+builder the rewrite cannot move to it, and the version context (branch, commit, changelog, PR) is built
+from that capped version. `resolveGolangTag` resolves only to exactly the target Go version, under the
+pinned suffix or a newer `-alpine<major>.N` of the same Alpine major; there is no lower-patch fallback,
+because a builder below the go directive fails every build run with `GOTOOLCHAIN=local`. Debian
+suffixes are opaque, not a family. Digest-pinned clauses neither move nor cap.
+
 ### Majors Are Allowed by Default
 
 `allow_major_updates` (`entities.MajorUpdatesAllowed`, unset means **true**) decides whether
