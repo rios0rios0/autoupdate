@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed the Go updater raising the `go` directive past the Go its `Dockerfile` builder image ships when the exact `golang:` tag was not published for the pinned suffix (a builder left on `golang:1.27.4-alpine3.23` while `go.mod` moved to `go 1.27.5`, failing every image build run with `GOTOOLCHAIN=local`): the builder now moves only to a tag carrying exactly the new Go version, taking the newest `-alpine3.N` that has it when the pinned Alpine release does not, and when no tag of that family has it the `Dockerfile` line is left as it is, a warning names the file and the missing tag, and the `go` directive is not raised past the Go that builder ships'
+time: '2026-12-13T04:45:52.769849405Z'

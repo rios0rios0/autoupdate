@@ -74,6 +74,13 @@ release of the same version, and two pins differing only in build metadata (`1.0
 Pins that name no version at all are left alone for the same reason: `lts/*` in a `.nvmrc`, `system` in
 a `.ruby-version`, and a JRuby or TruffleRuby pin are deliberate choices, not stale version numbers.
 
+The `go` directive and the official `golang:` builder images in a `Dockerfile` move together. A builder
+is moved only to a published tag carrying exactly the new Go version: under its own suffix, or, for an
+Alpine suffix such as `-alpine3.23` that lacks it, the newest `-alpine3.N` that has it. Other suffixes
+(`-bookworm`, `-trixie`) are kept as they are. When no such tag exists, the `Dockerfile` line is left
+unchanged, a warning names the file and the missing tag, and the `go` directive is not raised past the
+Go that builder ships, since a builder below `go.mod` fails every build run with `GOTOOLCHAIN=local`.
+
 ## Digest-Pinned Base Images
 
 A `Dockerfile` may pin a base image by both tag and digest:

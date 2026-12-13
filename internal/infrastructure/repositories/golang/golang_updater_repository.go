@@ -60,6 +60,9 @@ type UpdaterRepository struct {
 	cmdRunner      cmdrunner.Runner
 	// builds limits the Go builds a batch run has going at once; see AcquireBuildSlot.
 	builds *support.BuildSlots
+	// golangTags lists the published `golang` image tags the Dockerfile builders
+	// are checked against. Nil means Docker Hub.
+	golangTags golangTagLister
 }
 
 var _ repositories.BuildLimiter = (*UpdaterRepository)(nil)
@@ -184,24 +187,31 @@ func logDryRun(vCtx *versionContext, repo entities.Repository) {
 	)
 }
 
+// golangTagLister returns the lister of published `golang` image tags for one
+// run, asked at most once however many times the run consults it.
+func (u *UpdaterRepository) golangTagLister() golangTagLister {
+	if u.golangTags != nil {
+		return onceGolangTagLister(u.golangTags)
+	}
+	return onceGolangTagLister(fetchGolangTags)
+}
+
 // rewriteDockerfileGoTags rewrites the golang base-image tags in Go, verifying
-// each target tag exists on Docker Hub and falling back to the closest published
-// one, instead of blindly writing the go.dev version -- which may not have a
-// published image yet, or may lack the requested Alpine variant.
+// each target tag exists on Docker Hub, instead of blindly writing the go.dev
+// version -- which may not have a published image yet, or may lack the
+// requested Alpine variant.
 //
 // Best effort by design: a Dockerfile that could not be retagged is worth a
 // warning, not a failed upgrade that discards every other change in the run.
-func rewriteDockerfileGoTags(ctx context.Context, repoDir, goVersion string) {
-	changed, err := updateDockerfileGolangTags(ctx, repoDir, goVersion, fetchGolangTags)
+// capGoVersionToBuilders has already kept goVersion within what such a
+// Dockerfile's builder can build.
+func rewriteDockerfileGoTags(ctx context.Context, repoDir, goVersion string, listTags golangTagLister) {
+	changed, err := updateDockerfileGolangTags(ctx, repoDir, goVersion, listTags)
 	switch {
 	case err != nil:
 		logger.Warnf("[golang] Failed to update Dockerfile golang image tags: %v", err)
 	case changed:
-		logger.Infof(
-			"[golang] Updated Dockerfile golang base image tags to the closest "+
-				"published tags for Go %s",
-			goVersion,
-		)
+		logger.Infof("[golang] Updated Dockerfile golang base image tags to published tags for Go %s", goVersion)
 	}
 }
 
@@ -223,7 +233,12 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}
 	logger.Infof("[golang] Latest stable Go version: %s", latestGoVersion)
 
-	vCtx := localResolveVersionContext(repoDir, latestGoVersion)
+	// Settled before the script writes go.mod: a go directive above the Go a
+	// Dockerfile's builder image ships fails every build of that image.
+	listTags := u.golangTagLister()
+	goVersion := capGoVersionToBuilders(ctx, repoDir, latestGoVersion, listTags)
+
+	vCtx := localResolveVersionContext(repoDir, goVersion)
 
 	hasConfigSH := fileExistsLocally(filepath.Join(repoDir, "config.sh"))
 
@@ -264,7 +279,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	goVersionUpdated := strings.Contains(outputStr, goVersionMarker+"_UPDATED=true")
 
 	if goVersionUpdated {
-		rewriteDockerfileGoTags(ctx, repoDir, vCtx.LatestVersion)
+		rewriteDockerfileGoTags(ctx, repoDir, vCtx.LatestVersion, listTags)
 	}
 
 	// Return early if the upgrade script made no filesystem changes

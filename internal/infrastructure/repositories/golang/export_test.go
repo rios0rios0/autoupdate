@@ -112,6 +112,16 @@ func NewUpdaterRepositoryForTest(vf VersionFetcher, runner ...cmdrunner.Runner) 
 	return &UpdaterRepository{versionFetcher: vf, cmdRunner: r}
 }
 
+// NewUpdaterRepositoryWithGolangTagsForTest creates an updater whose Dockerfile
+// builders are checked against listTags instead of Docker Hub.
+func NewUpdaterRepositoryWithGolangTagsForTest(
+	vf VersionFetcher,
+	runner cmdrunner.Runner,
+	listTags func(ctx context.Context) ([]string, error),
+) *UpdaterRepository {
+	return &UpdaterRepository{versionFetcher: vf, cmdRunner: runner, golangTags: listTags}
+}
+
 // SetDefaultRunner overrides the package-level command runner for testing.
 func SetDefaultRunner(r cmdrunner.Runner) func() {
 	old := defaultRunner
@@ -169,9 +179,9 @@ func RunLanguageUpgradeScript(
 	return runLanguageUpgradeScript(ctx, repoDir, vCtx, opts)
 }
 
-// ResolveClosestGolangTag is exported for testing.
-func ResolveClosestGolangTag(available []string, goVersion, suffix string) (string, bool) {
-	return resolveClosestGolangTag(available, goVersion, suffix)
+// ResolveGolangTag is exported for testing.
+func ResolveGolangTag(available []string, goVersion, suffix string) (string, bool) {
+	return resolveGolangTag(available, goVersion, suffix)
 }
 
 // ParseGolangTag is exported for testing.
@@ -197,6 +207,15 @@ func UpdateDockerfileGolangTags(
 	listTags func(ctx context.Context) ([]string, error),
 ) (bool, error) {
 	return updateDockerfileGolangTags(ctx, repoDir, goVersion, listTags)
+}
+
+// CapGoVersionToBuilders is exported for testing.
+func CapGoVersionToBuilders(
+	ctx context.Context,
+	repoDir, goVersion string,
+	listTags func(ctx context.Context) ([]string, error),
+) string {
+	return capGoVersionToBuilders(ctx, repoDir, goVersion, listTags)
 }
 
 // ChangelogEntries is exported for testing.
