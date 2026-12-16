@@ -244,19 +244,28 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 			})
 		}
 	}
-	allDeps = append(allDeps, scanChartPins(tfSources, scope)...)
 
+	// Every .hcl file is read, in scope or not: a Terragrunt input in a file another pull
+	// request carries still decides which chart version a root module deploys.
 	hclFiles, hclErr := support.WalkFilesByExtension(repoDir, ".hcl")
 	if hclErr != nil {
 		logger.Warnf("[terraform] Failed to walk .hcl files: %v", hclErr)
 	}
-	for _, relPath := range scope.Filter(hclFiles) {
+	var hclSources []sourceFile
+	for _, relPath := range hclFiles {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
 			continue
 		}
-		allDeps = append(allDeps, scanHCLFile(string(data), relPath)...)
+		hclSources = append(hclSources, sourceFile{path: relPath, content: string(data)})
+	}
+	allDeps = append(allDeps, scanChartPins(tfSources, hclSources, scope)...)
+
+	for _, source := range hclSources {
+		if scope.Includes(source.path) {
+			allDeps = append(allDeps, scanHCLFile(source.content, source.path)...)
+		}
 	}
 
 	return allDeps
@@ -270,7 +279,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 	repo entities.Repository,
 ) []depWithContent {
 	var allDeps []depWithContent
-	var tfSources []sourceFile
+	var tfSources, hclSources []sourceFile
 
 	// Scan .tf files for Terraform module references
 	tfFiles, err := provider.ListFiles(ctx, repo, ".tf")
@@ -300,17 +309,17 @@ func (u *UpdaterRepository) scanAllDependencies(
 			})
 		}
 	}
-	allDeps = append(allDeps, scanChartPins(tfSources, entities.NewPathScope(nil, ""))...)
 
-	// Scan .hcl files for container image references (Terragrunt)
+	// Scan .hcl files for container image references (Terragrunt), and keep them for the
+	// Terragrunt inputs of the chart scan
 	hclFiles, hclErr := provider.ListFiles(ctx, repo, ".hcl")
 	if hclErr != nil {
 		logger.Warnf("[terraform] Failed to list .hcl files: %v", hclErr)
 	}
 
 	for _, f := range hclFiles {
-		// The .hcl files are read for their image pins alone, so a file whose pins deploy
-		// nothing is not fetched at all.
+		// A file whose pins deploy nothing holds no Terragrunt input either, and is not
+		// fetched at all.
 		if f.IsDir || !deploysImagePins(f.Path) {
 			continue
 		}
@@ -320,8 +329,10 @@ func (u *UpdaterRepository) scanAllDependencies(
 			continue
 		}
 
+		hclSources = append(hclSources, sourceFile{path: f.Path, content: content})
 		allDeps = append(allDeps, scanHCLFile(content, f.Path)...)
 	}
+	allDeps = append(allDeps, scanChartPins(tfSources, hclSources, entities.NewPathScope(nil, ""))...)
 
 	return allDeps
 }
@@ -960,7 +971,29 @@ func releasedTags(
 
 // --- PR text generation ---
 
+// distinctUpgrades keeps the first task of each chart moving to each version: a chart pinned
+// at several places along one chain moves at each of them, and is still one upgrade. Every
+// other task is kept.
+func distinctUpgrades(tasks []upgradeTask) []upgradeTask {
+	distinct := make([]upgradeTask, 0, len(tasks))
+	seen := make(map[string]bool, len(tasks))
+	for _, task := range tasks {
+		key := task.dep.Name + "\x00" + task.newVersion
+		if task.kind != depKindChart {
+			distinct = append(distinct, task)
+			continue
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		distinct = append(distinct, task)
+	}
+	return distinct
+}
+
 func generateBranchName(tasks []upgradeTask) string {
+	tasks = distinctUpgrades(tasks)
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			branchSingleFmt,
@@ -972,6 +1005,7 @@ func generateBranchName(tasks []upgradeTask) string {
 }
 
 func generateCommitMessage(tasks []upgradeTask) string {
+	tasks = distinctUpgrades(tasks)
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): upgraded `%s` from `%s` to `%s`",
@@ -987,6 +1021,7 @@ func generateCommitMessage(tasks []upgradeTask) string {
 }
 
 func generatePRTitle(tasks []upgradeTask) string {
+	tasks = distinctUpgrades(tasks)
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): updated `%s` to `%s`",
@@ -1015,13 +1050,15 @@ func appendChangelogEntry(
 		ctx, provider, repo, changelogEntries(upgrades), fileChanges)
 }
 
-// changelogEntries renders one Keep a Changelog bullet per upgrade.
+// changelogEntries renders one Keep a Changelog bullet per dependency: the upgrades of one
+// dependency at several places -- a chart along its chain, a module called from several
+// files -- are folded into one.
 func changelogEntries(upgrades []upgradeTask) []string {
-	entries := make([]string, 0, len(upgrades))
-	for _, up := range upgrades {
+	changes := support.FoldDependencyChanges(dependencyChanges(upgrades))
+	entries := make([]string, 0, len(changes))
+	for _, change := range changes {
 		entries = append(entries, fmt.Sprintf(
-			"- changed the %s `%s` from `%s` to `%s`",
-			kindDescriptions[up.kind].subject, dependencyName(up), up.dep.CurrentVer, up.newVersion,
+			"- changed the %s `%s` from `%s` to `%s`", change.Subject, change.Name, change.From, change.To,
 		))
 	}
 	return entries

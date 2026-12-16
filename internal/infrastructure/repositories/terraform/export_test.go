@@ -300,7 +300,14 @@ func UpgradeTaskImage(t UpgradeTask) string {
 // the given application versions, for testing.
 func NewChartUpgradeTask(dep entities.Dependency, newVersion, fromAppVersion, toAppVersion string) UpgradeTask {
 	pin := &chartPin{
-		repository: dep.Source, chart: dep.Name, variable: "", module: "", offset: 0, hold: holdNone, blocked: "",
+		repository: dep.Source,
+		chart:      dep.Name,
+		variable:   "",
+		module:     "",
+		input:      "",
+		offset:     0,
+		hold:       holdNone,
+		blocked:    "",
 	}
 	return upgradeTask{
 		dep:         dep,
@@ -323,4 +330,9 @@ func ChooseChartVersion(current string, versions []entities.ChartVersion, allowM
 		newest = choice.newest.Version
 	}
 	return chosen, newest
+}
+
+// ChangelogEntries is exported for testing.
+func ChangelogEntries(upgrades []upgradeTask) []string {
+	return changelogEntries(upgrades)
 }

@@ -1195,31 +1195,51 @@ a chart's versions come from its chart repository, not from the organization's t
   `https://` or `oci://` URL and its `chart` a literal name (`chartNamePattern`) or a `local.<name>` the
   module sets once to one. Its version is written in the release, or read from a `var.<name>` the module
   declares once; the places it is written form the release's **chain** (`releaseChain`).
-- **Chains** (`variableChain`, `addCallerSite`). For `var.V` of module M, every `module` block of the
+- **Chains** (`variableChain`, `callerChain`). For `var.V` of module M, every `module` block of the
   repository whose `source` is a local path (`./`, `../`; `localModuleSource`) resolving to M is a call,
   except one in a directory under a segment named `examples`, `example`, `test`, `tests`, `testdata` or
-  `fixtures` (`inShowcase`, case-sensitive, any depth): an example or a test deploys nothing, so it
-  neither suppresses nor blocks M's default and its own value is never moved -- in a module library M's
-  default is what the deployers outside the repository get.
-  A call passing a literal adds that literal; a call passing `var.W` adds the literal default of `W` in
-  the caller's own directory, and `W` is not followed further (one hop). M's default is added only while
-  something deploys it: no call in the repository, or a call that leaves `V` out -- a default every call
-  overrides never moves, which is the point: the pull request must not claim an upgrade that does not
-  deploy. Any other argument (interpolation, local, conditional, `var.W` without a literal default)
-  **blocks** the chain: none of its places moves, M's default included, and the release is reported
-  under **Not applied** (`chartHeldByCaller`, the reason naming the call's `file:line`) without its
-  repository being read. Every place is its own `chartPin`, keyed by file and byte offset
+  `fixtures` (`inShowcase`, case-sensitive, any depth): an example or a test deploys nothing, so it never
+  stands in the chain and its own value is never moved -- in a module library M's default is what the
+  deployers outside the repository get.
+  A call passing a literal adds that literal; a call passing `var.W` recurses into `W` of the caller's
+  own directory, its default and its own callers, up to the root modules (a module no call names), with
+  a visited set (`chainWalk`) so a cycle ends. M's literal default is always a place, overridden or not:
+  a dead default moves with its chain, so the module's own default never lags what it deploys. Any other
+  argument (interpolation, local, conditional, `var.W` the scan cannot read) ends **only that branch**:
+  nothing behind it moves, every other place still does, and the branch is reported under **Not
+  applied** (`chartHeldByCaller`, the reason naming the call's `file:line`, once per chart and reason).
+  A release whose own version is unreadable, or whose chain holds no place at all, is left alone with a
+  debug line. When the places hold different versions each still moves on its own, and
+  `logDivergentChain` says so. Every place is its own `chartPin`, keyed by file and byte offset
   (`chartPinSet`), so a variable several releases read is one pin; a place reached by releases of
-  different charts is left alone, one reached by a blocked chain never moves, and a place whose literal
-  is not exact SemVer (`chartVersionPattern`, a range such as `~> 1.2`) is skipped with a debug line.
-  `FilePath`/`Line` name the file holding the string that moves, and `chartPinFile` labels a variable's
-  default ``(`var.V`)`` and a call's literal ``(`module.name`)``.
-- **Scope.** Every `.tf` file is read, in scope or not, because a call in a file another pull request
-  carries decides what a release deploys; only the places in files `opts.PathScope` includes become
-  dependencies, so each moves in the pull request carrying its file, and a blocked chain is reported by
-  the pull request carrying the release. Module `?ref=` pins and `.hcl` images still read only the files
-  in scope, and image pins skip test files and showcase directories (see "Image Pins in Terragrunt
-  Files").
+  different charts is left alone, and a place whose literal is not exact SemVer (`chartVersionPattern`,
+  a range such as `~> 1.2`) is skipped with a debug line. `FilePath`/`Line` name the file holding the
+  string that moves, and `chartPinFile` labels a variable's default ``(`var.V`)``, a call's literal
+  ``(`module.name`)`` and a Terragrunt input ``(`inputs.name`)``. The title, branch and commit name a
+  chart once whatever number of places it moves (`distinctUpgrades`, charts only), and the changelog
+  folds its places through `support.FoldDependencyChanges`.
+- **Terragrunt inputs** (`terragrunt_inputs.go`). At a root module, `variableChain` asks
+  `terragruntScan.inputChain` which Terragrunt configurations name it. A configuration is a unit with
+  the files it includes (`find_in_parent_folders`, a path); its `terraform { source }` is its own or the
+  first included one's, read by `localPath`: `get_repo_root()`, `get_path_to_repo_root()`,
+  `get_terragrunt_dir()` (of the including unit) and `basename`/`dirname` of it, or relative to the unit;
+  `//` is a plain separator, and a remote source names nothing. Inputs are an `inputs` object or a
+  `merge(...)` of objects and locals; a value is a literal, `local.x`, `local.m.k`, `local.m["k"]`, or
+  `local.m[computed]`, which makes every value of the map a place. Anything else (`dependency.*`,
+  functions, conditionals, `read_terragrunt_config`) ends that branch, reported like an unreadable call.
+  A whole segment computed from a local (`stacks/${local.cloud}`) matches any one directory, and such a
+  unit is used for a chain only when every other directory it matches that declares the variable feeds
+  it into the same chart (`computedSourceGuard`, from `chartFeeds`, a first walk of every release that
+  records which charts reach each `(dir, variable)`); otherwise it is reported as ambiguous and counts as
+  not setting the variable. The module's default is dead (`setByAll`) only when at least one unit names
+  the module and every unit that does sets the variable. Test, mock, lock and `.terragrunt-cache` files
+  are never read (`isTerragruntConfig`).
+- **Scope.** Every `.tf` and `.hcl` file is read, in scope or not, because a call or an input in a file
+  another pull request carries decides what a release deploys; only the places in files `opts.PathScope`
+  includes become dependencies, so each moves in the pull request carrying its file, and an unreadable
+  branch is reported by the pull request carrying the release. Module `?ref=` pins and `.hcl` images
+  still read only the files in scope, and image pins skip test files and showcase directories (see
+  "Image Pins in Terragrunt Files").
 - **Hold** (`holdOn`, `markerHold`). `autoupdate:hold` in a comment after a place, on its line -- or after
   a line that only reads a variable, such as `version = var.V` or a call's `V = var.W` -- holds every pin
   of the chain. `autoupdate:hold-major` keeps them on their major (`holdMajor`: majors refused for those

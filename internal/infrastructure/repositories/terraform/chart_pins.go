@@ -97,6 +97,8 @@ type chartPin struct {
 	variable string
 	// module is the module call whose argument is the pin, or "".
 	module string
+	// input is the Terragrunt input the pin is written for, or "".
+	input string
 	// offset is where the version starts in the file that holds it, just after its quote.
 	offset int
 	// hold is the strongest hold marker on a line of the pin's chain.
@@ -155,6 +157,32 @@ type chartScan struct {
 	dirs    []string
 	modules map[string]*moduleDir
 	callers map[string][]moduleCall
+	// terragrunt is the Terragrunt configurations of the repository, which set the variables
+	// of the root modules they name.
+	terragrunt *terragruntScan
+	// allDirs is every directory holding .tf files, in the order they come.
+	allDirs []string
+	// feeds records, for each variable of each directory, the charts whose chains reach it:
+	// what a Terragrunt source with a computed segment may set. Nil until every release has
+	// been walked once.
+	feeds map[string]map[string]bool
+}
+
+// chainWalk is the walk of one release's chain: the chart it installs, and the variables
+// already followed, so a cycle of module calls ends.
+type chainWalk struct {
+	chart   string
+	visited map[string]bool
+}
+
+// variableKey identifies a variable of the module in dir.
+func variableKey(dir, variable string) string {
+	return dir + "\x00" + variable
+}
+
+// chartKey identifies a chart by its repository and name.
+func chartKey(repository, chart string) string {
+	return repository + "\x00" + chart
 }
 
 // chartRelease is a helm_release whose repository and chart the scan could read.
@@ -168,24 +196,33 @@ type chartRelease struct {
 }
 
 // versionSite is a chart version written as a literal, and what holds it: a release, a
-// variable's default, or a module call's argument.
+// variable's default, a module call's argument, or a Terragrunt input.
 type versionSite struct {
 	file     *terraformFile
 	literal  literalString
 	variable string
 	module   string
+	input    string
 }
 
 // chartChain is every place the version a release installs is written, as far as the
-// repository says: the release's own version, or the default of the variable it reads when
-// something deploys that default, and what each module call of the release's module passes
-// for the variable.
+// repository says: the release's own version, or the variable it reads -- its default, what
+// each module call of its module passes for it, followed through the callers' own variables
+// up to the root modules, and the Terragrunt inputs that set a root module's variable.
 type chartChain struct {
 	sites []versionSite
 	// hold is the strongest hold marker on a line of the chain.
 	hold pinHold
-	// blocked says why the chain cannot be moved, or is "" when nothing is in its way.
-	blocked string
+	// blocked says, for each branch of the chain the scan cannot follow, why. The rest of the
+	// chain still moves.
+	blocked []string
+}
+
+// join adds another chain's sites, hold and blocked branches to c.
+func (c *chartChain) join(other chartChain) {
+	c.sites = append(c.sites, other.sites...)
+	c.hold = max(c.hold, other.hold)
+	c.blocked = append(c.blocked, other.blocked...)
 }
 
 // pinLocation identifies a version by the file and the position it is written at.
@@ -201,11 +238,10 @@ type chartPinDraft struct {
 	// conflict is set when chains of different charts reach the version, which then cannot be
 	// moved for one of them without moving the other.
 	conflict bool
-	// blocked is set when a chain that cannot be moved reaches the version.
-	blocked bool
 }
 
-// blockedChain is a chain that cannot be moved, reported with the release reading it.
+// blockedChain is a branch of a chain that cannot be moved, reported with the release reading
+// it.
 type blockedChain struct {
 	release chartRelease
 	pin     chartPin
@@ -225,19 +261,23 @@ type chartPinSet struct {
 //
 // A version is written in the release, or as the default of the variable of its module it
 // reads; then each module call of that module whose source is a path of the repository
-// writes it again, as a literal or as the literal default of a variable of its own module,
-// and the module's default is a pin only while something deploys it -- no call at all, or a
-// call that leaves the variable to it. A call setting the variable any other way blocks the
-// release's chain, which is reported rather than moved. A call kept with examples or tests
-// deploys nothing and counts for none of this.
+// writes it again -- as a literal, or as a variable of the caller's own module, which is
+// followed the same way, through its default and its own callers, up to a root module. A
+// root module's variable is also set by the Terragrunt configurations of hclFiles that name
+// the module as their source, whose literal inputs are part of the chain too. Every place
+// written in the chain moves together, a default every caller overrides included, so that
+// the chain stays in step. A branch the scan cannot follow -- a call or an input setting the
+// variable from an expression -- is reported, or logged, and left as it is; the rest of the
+// chain still moves. A call kept with examples or tests deploys nothing and counts for none
+// of this.
 //
 // A release is only considered when its repository is a literal https:// or oci:// URL and
 // its chart a name in it, written as a literal or as a local the module sets to one. Every
 // other shape -- a computed repository, a chart kept beside the code, a version set from
 // outside the repository -- is left alone, and said so at debug level. Every file is read,
-// in scope or not: a module call in a file another pull request carries still decides which
-// version a release deploys.
-func scanChartPins(files []sourceFile, scope entities.PathScope) []depWithContent {
+// in scope or not: a module call or an input in a file another pull request carries still
+// decides which version a release deploys.
+func scanChartPins(files, hclFiles []sourceFile, scope entities.PathScope) []depWithContent {
 	if !slices.ContainsFunc(files, func(source sourceFile) bool {
 		return strings.Contains(source.content, helmReleaseResource)
 	}) {
@@ -245,6 +285,8 @@ func scanChartPins(files []sourceFile, scope entities.PathScope) []depWithConten
 	}
 
 	scan := readChartScan(files)
+	scan.terragrunt = readTerragrunt(hclFiles)
+	scan.feeds = scan.chartFeeds()
 	pins := &chartPinSet{
 		order:    nil,
 		drafts:   make(map[pinLocation]*chartPinDraft),
@@ -268,11 +310,109 @@ func scanChartPins(files []sourceFile, scope entities.PathScope) []depWithConten
 					)
 					continue
 				}
+				logDivergentChain(release, chain)
 				pins.add(release, chain)
 			}
 		}
 	}
 	return pins.dependencies(scope)
+}
+
+// chartFeeds walks the chain of every release once and records which charts reach each
+// variable, so that a Terragrunt input whose source matches several root modules is taken
+// for a chain only when every one of them feeds the same chart.
+func (s *chartScan) chartFeeds() map[string]map[string]bool {
+	feeds := make(map[string]map[string]bool)
+	for _, dir := range s.dirs {
+		module := s.modules[dir]
+		for _, file := range module.files {
+			for _, block := range file.body.Blocks {
+				if isHelmRelease(block) {
+					s.recordFeeds(feeds, dir, module, block)
+				}
+			}
+		}
+	}
+	return feeds
+}
+
+// recordFeeds walks the chain of one release and adds its chart to every variable it reaches.
+func (s *chartScan) recordFeeds(
+	feeds map[string]map[string]bool,
+	dir string,
+	module *moduleDir,
+	block *hclsyntax.Block,
+) {
+	walk := s.releaseWalk(module, block)
+	if walk == nil {
+		return
+	}
+	s.variableChain(dir, referenceTo(block.Body.Attributes["version"].Expr, "var"), walk)
+	for key := range walk.visited {
+		if feeds[key] == nil {
+			feeds[key] = make(map[string]bool)
+		}
+		feeds[key][walk.chart] = true
+	}
+}
+
+// releaseWalk starts the walk of a release whose version reads a variable, or returns nil
+// for a release the scan does not follow that way.
+func (s *chartScan) releaseWalk(module *moduleDir, block *hclsyntax.Block) *chainWalk {
+	attrs := block.Body.Attributes
+	repository, reason := releaseRepository(attrs)
+	if reason != "" {
+		return nil
+	}
+	chart, reason := module.releaseChart(attrs)
+	if reason != "" {
+		return nil
+	}
+	versionAttr, ok := attrs["version"]
+	if !ok || referenceTo(versionAttr.Expr, "var") == "" {
+		return nil
+	}
+	return &chainWalk{chart: chartKey(repository, chart), visited: make(map[string]bool)}
+}
+
+// computedSourceGuard says why a Terragrunt unit whose source has a computed segment cannot
+// be taken for the chain walked to var.variable of the module in dir, or "" when it can:
+// every other directory the source matches that declares the variable must feed it into
+// the same chart, or the unit's inputs may be meant for another chart.
+func (s *chartScan) computedSourceGuard(dir, variable string, walk *chainWalk) func(terragruntUnit) string {
+	return func(unit terragruntUnit) string {
+		for _, other := range s.allDirs {
+			if other == dir || !unit.names(other) || len(s.modules[other].variables[variable]) == 0 {
+				continue
+			}
+			if s.feeds == nil || !s.feeds[variableKey(other, variable)][walk.chart] {
+				reason := fmt.Sprintf("the Terragrunt source at `%s` is computed and also names `%s`, "+
+					"whose `var.%s` is not known to feed the same chart", unit.sourceLocation(), other, variable)
+				if s.feeds != nil {
+					logger.Debugf("[terraform] %s: leaving its inputs to %s alone: %s", unit.dir, variable, reason)
+				}
+				return reason
+			}
+		}
+		return ""
+	}
+}
+
+// logDivergentChain says when the places a release's chain writes its version hold different
+// versions. Each of them still moves on its own, from the version it holds.
+func logDivergentChain(release chartRelease, chain chartChain) {
+	for _, site := range chain.sites[min(1, len(chain.sites)):] {
+		if site.literal.value == chain.sites[0].literal.value {
+			continue
+		}
+		var places []string
+		for _, each := range chain.sites {
+			places = append(places, fmt.Sprintf("%s:%d (%s)", each.file.path, each.literal.line, each.literal.value))
+		}
+		logger.Infof("[terraform] the chart %s is pinned at different versions along one chain, "+
+			"each moving on its own: %s", release.chart, strings.Join(places, ", "))
+		return
+	}
 }
 
 // readChartScan groups files by directory, in the order they come, and parses the directories
@@ -290,19 +430,25 @@ func readChartScan(files []sourceFile) *chartScan {
 		byDir[dir] = append(byDir[dir], source)
 	}
 
-	scan := &chartScan{dirs: nil, modules: make(map[string]*moduleDir), callers: make(map[string][]moduleCall)}
+	scan := &chartScan{
+		dirs:       nil,
+		modules:    make(map[string]*moduleDir),
+		callers:    make(map[string][]moduleCall),
+		terragrunt: nil,
+		allDirs:    dirs,
+		feeds:      nil,
+	}
 	for _, dir := range dirs {
 		sources := byDir[dir]
+		module := parseModuleDir(sources)
+		scan.modules[dir] = module
 		if !slices.ContainsFunc(sources, func(source sourceFile) bool {
 			return strings.Contains(source.content, helmReleaseResource) ||
 				strings.Contains(source.content, terraformBlockModule)
 		}) {
 			continue
 		}
-
-		module := parseModuleDir(sources)
 		scan.dirs = append(scan.dirs, dir)
-		scan.modules[dir] = module
 		if inShowcase(dir) {
 			continue
 		}
@@ -410,25 +556,49 @@ func (s *chartScan) releaseChain(
 
 	release := chartRelease{file: file, version: versionAttr, repository: repository, chart: chart, variable: ""}
 	if literal, isLiteral := stringLiteral(file, versionAttr.Expr); isLiteral {
-		site := versionSite{file: file, literal: literal, variable: "", module: ""}
-		return release, chartChain{sites: []versionSite{site}, hold: holdOn(file.content, literal.end), blocked: ""}, ""
+		site := versionSite{file: file, literal: literal, variable: "", module: "", input: ""}
+		return release, chartChain{
+			sites:   []versionSite{site},
+			hold:    holdOn(file.content, literal.end),
+			blocked: nil,
+		}, ""
 	}
 
 	release.variable = referenceTo(versionAttr.Expr, "var")
 	if release.variable == "" {
 		return chartRelease{}, chartChain{}, "its version is neither a literal nor a variable"
 	}
-	chain, reason := s.variableChain(dir, module, release.variable)
+	walk := &chainWalk{chart: chartKey(repository, chart), visited: make(map[string]bool)}
+	chain, reason := s.variableChain(dir, release.variable, walk)
+	if reason != "" {
+		return chartRelease{}, chartChain{}, "its version reads var." + release.variable + ", " + reason
+	}
 	chain.hold = max(chain.hold, holdOn(file.content, versionAttr.Expr.Range().End.Byte))
-	return release, chain, reason
+	return release, chain, ""
 }
 
 // variableChain finds every place the version read from var.variable of the module in dir is
-// written: what each module call of the module passes for it, and its default while something
-// deploys that -- the module has no caller in the repository, or a caller leaves the variable
-// to it.
-func (s *chartScan) variableChain(dir string, module *moduleDir, variable string) (chartChain, string) {
-	chain := chartChain{sites: nil, hold: holdNone, blocked: ""}
+// written: its default, what each module call of the module passes for it -- a literal, or a
+// variable of the caller's own module, followed the same way -- and, for a root module, which
+// no module call of the repository calls, what the Terragrunt configurations naming it set.
+//
+// The default is part of the chain whenever it is a literal, even when every caller sets the
+// variable: it then deploys nothing, but moves with the rest so that the chain stays in step.
+// The reason returned says why nothing the scan can move deploys the variable -- a default it
+// cannot read, or none, while something leaves the variable to it -- and leaves the chain
+// empty. walk holds the variables already followed, so a cycle of module calls ends.
+func (s *chartScan) variableChain(dir, variable string, walk *chainWalk) (chartChain, string) {
+	chain := chartChain{sites: nil, hold: holdNone, blocked: nil}
+	key := variableKey(dir, variable)
+	if walk.visited[key] {
+		return chain, ""
+	}
+	walk.visited[key] = true
+
+	module := s.modules[dir]
+	if module == nil {
+		return chain, "which its module does not declare exactly once"
+	}
 	callers := s.callers[dir]
 	deploysDefault := len(callers) == 0
 	for _, call := range callers {
@@ -437,48 +607,60 @@ func (s *chartScan) variableChain(dir string, module *moduleDir, variable string
 			deploysDefault = true
 			continue
 		}
-		s.addCallerSite(&chain, call, argument, variable)
+		chain.join(s.callerChain(call, argument, variable, walk))
+	}
+	if len(callers) == 0 {
+		inputs, setByAll := s.terragrunt.inputChain(dir, variable, s.computedSourceGuard(dir, variable, walk))
+		chain.join(inputs)
+		deploysDefault = !setByAll
 	}
 
 	site, hold, reason := module.variableDefault(variable)
 	chain.hold = max(chain.hold, hold)
-	if !deploysDefault || chain.blocked != "" {
+	if reason == "" {
+		chain.sites = append([]versionSite{site}, chain.sites...)
 		return chain, ""
 	}
-	if reason != "" {
-		return chain, "its version reads var." + variable + ", " + reason
+	if deploysDefault && len(chain.sites) == 0 && len(chain.blocked) == 0 {
+		return chartChain{sites: nil, hold: chain.hold, blocked: nil}, reason
 	}
-	chain.sites = append([]versionSite{site}, chain.sites...)
+	if deploysDefault {
+		chain.blocked = append(chain.blocked, fmt.Sprintf("`var.%s` of `%s` is left to its default somewhere, %s",
+			variable, dir, reason))
+	}
 	return chain, ""
 }
 
-// addCallerSite adds to chain what a module call passes for the variable a release reads: a
-// literal, or the literal default of a variable of the caller's own module, which is not
-// followed any further. Anything else blocks the chain, as the version it deploys is not
-// written anywhere the scan can move it.
-func (s *chartScan) addCallerSite(chain *chartChain, call moduleCall, argument *hclsyntax.Attribute, variable string) {
-	chain.hold = max(chain.hold, holdOn(call.file.content, argument.Expr.Range().End.Byte))
+// callerChain is what a module call passes for the variable a release's chain reads: a
+// literal, or a variable of the caller's own module, followed through its default, its own
+// callers and the Terragrunt inputs that set it. Anything else is a branch the scan cannot
+// follow, which is reported and left as it is.
+func (s *chartScan) callerChain(
+	call moduleCall,
+	argument *hclsyntax.Attribute,
+	variable string,
+	walk *chainWalk,
+) chartChain {
+	chain := chartChain{sites: nil, hold: holdOn(call.file.content, argument.Expr.Range().End.Byte), blocked: nil}
 	if literal, ok := stringLiteral(call.file, argument.Expr); ok {
 		chain.sites = append(chain.sites, versionSite{
-			file: call.file, literal: literal, variable: "", module: call.block.Labels[0],
+			file: call.file, literal: literal, variable: "", module: call.block.Labels[0], input: "",
 		})
-		return
+		return chain
 	}
 
 	how := "from an expression"
 	if outer := referenceTo(argument.Expr, "var"); outer != "" {
-		site, hold, reason := s.modules[path.Dir(call.file.path)].variableDefault(outer)
-		chain.hold = max(chain.hold, hold)
+		inner, reason := s.variableChain(path.Dir(call.file.path), outer, walk)
+		chain.join(inner)
 		if reason == "" {
-			chain.sites = append(chain.sites, site)
-			return
+			return chain
 		}
 		how = "from `var." + outer + "`, " + reason
 	}
-	if chain.blocked == "" {
-		chain.blocked = fmt.Sprintf("the module call at `%s:%d` sets `%s` %s",
-			call.file.path, argument.SrcRange.Start.Line, variable, how)
-	}
+	chain.blocked = append(chain.blocked, fmt.Sprintf("the module call at `%s:%d` sets `%s` %s",
+		call.file.path, argument.SrcRange.Start.Line, variable, how))
+	return chain
 }
 
 // variableDefault reads the literal default of the variable the module declares as name, and
@@ -501,11 +683,11 @@ func (m *moduleDir) variableDefault(name string) (versionSite, pinHold, string) 
 	return versionSite{file: declaration.file, literal: literal, variable: name, module: ""}, hold, ""
 }
 
-// add records the versions a release's chain reaches, and the chain itself when it cannot be
+// add records the versions a release's chain reaches, and each branch of it that cannot be
 // moved.
 func (s *chartPinSet) add(release chartRelease, chain chartChain) {
-	if chain.blocked != "" {
-		s.report(release, chain)
+	for _, blocked := range chain.blocked {
+		s.report(release, chain.hold, blocked)
 	}
 	for _, site := range chain.sites {
 		draft := &chartPinDraft{
@@ -515,12 +697,12 @@ func (s *chartPinSet) add(release chartRelease, chain chartChain) {
 				chart:      release.chart,
 				variable:   site.variable,
 				module:     site.module,
+				input:      site.input,
 				offset:     site.literal.start,
 				hold:       chain.hold,
 				blocked:    "",
 			},
 			conflict: false,
-			blocked:  chain.blocked != "",
 		}
 
 		location := pinLocation{path: site.file.path, offset: site.literal.start}
@@ -534,10 +716,10 @@ func (s *chartPinSet) add(release chartRelease, chain chartChain) {
 	}
 }
 
-// report records a chain that cannot be moved, once however many releases of the chart read
-// it.
-func (s *chartPinSet) report(release chartRelease, chain chartChain) {
-	key := release.repository + "\x00" + release.chart + "\x00" + chain.blocked
+// report records a branch of a chain that cannot be moved, once however many releases of the
+// chart read it.
+func (s *chartPinSet) report(release chartRelease, hold pinHold, blocked string) {
+	key := release.repository + "\x00" + release.chart + "\x00" + blocked
 	if s.reported[key] {
 		return
 	}
@@ -547,9 +729,10 @@ func (s *chartPinSet) report(release chartRelease, chain chartChain) {
 		chart:      release.chart,
 		variable:   release.variable,
 		module:     "",
+		input:      "",
 		offset:     0,
-		hold:       chain.hold,
-		blocked:    chain.blocked,
+		hold:       hold,
+		blocked:    blocked,
 	}})
 }
 
@@ -559,17 +742,16 @@ func (d *chartPinDraft) merge(other *chartPinDraft) {
 		d.conflict = true
 	}
 	d.pin.hold = max(d.pin.hold, other.pin.hold)
-	d.blocked = d.blocked || other.blocked
 }
 
 // dependencies states the versions written in the files scope includes as dependencies the
-// planner can move, then the chains that cannot be moved, each with the pull request carrying
-// the release that reads it.
+// planner can move, then the branches that cannot be moved, each with the pull request
+// carrying the release that reads it.
 func (s *chartPinSet) dependencies(scope entities.PathScope) []depWithContent {
 	deps := make([]depWithContent, 0, len(s.order)+len(s.blocked))
 	for _, location := range s.order {
 		draft := s.drafts[location]
-		if draft.blocked || !scope.Includes(location.path) {
+		if !scope.Includes(location.path) {
 			continue
 		}
 		if reason := draft.unmovable(); reason != "" {
