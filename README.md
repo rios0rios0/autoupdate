@@ -300,6 +300,26 @@ inputs = merge(
   moves. Inputs the updater cannot read at all, such as `read_terragrunt_config(...)` or an opaque
   `merge` argument, are logged at debug level.
 
+### Module Tests
+
+When a chart version moves in a module's `.tf` file, the module's tests move with it, and so do the
+tests of the module whose `helm_release` reads that version: in every `*.tftest.hcl` and `*.tfmock.hcl`
+file under the `tests` directory beside either file, at any depth, each quoted literal identical to the
+old version becomes the new one. Nothing else in a test changes: `"v1.4.0"`,
+`"1.4.0-rc.1"`, a comment or an error message that mentions the version stay as they are.
+
+```hcl
+# modules/app/tests/smoke.tftest.hcl
+assert {
+  condition     = helm_release.app.version == "1.4.0" # rewritten with the module's pin
+  error_message = "expected 1.4.0"                    # left as it is
+}
+```
+
+When another pin of the same module holds the old version and does not move to the same new one, the
+literal could be either pin's, so the tests are left as they are and the updater logs it. A pin in a
+Terragrunt file has no module tests and moves alone.
+
 ### Holding a Pin
 
 End a pin's line -- a chart version or an [image pin](#image-pins-in-terragrunt-files) -- with a
@@ -337,6 +357,7 @@ These are left alone, and never looked up:
 - the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
   directory passes, which shows or checks the module rather than deploying it;
 - the image tags a release sets beside the chart, in `values` or `set`.
+- a test literal another pin of the module also holds (see [Module Tests](#module-tests)).
 
 ## npm Upgrades and Peer Dependencies
 
