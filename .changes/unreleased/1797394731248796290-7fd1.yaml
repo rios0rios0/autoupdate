@@ -1,3 +1,0 @@
-kind: 'Fixed'
-body: 'fixed `autoupdate` exiting 0 when it failed: `autoupdate run` still processes every repository after one fails, then lists each failed repository (or the organization or provider it could not reach) with its error and exits non-zero, and `autoupdate [path]`, a configuration that cannot be loaded and `autoupdate self-update` exit non-zero when they fail'
-time: '2026-12-16T04:18:51.248739163Z'
