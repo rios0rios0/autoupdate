@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added the `autoupdate:image <name>` comment marker, which lets the Terraform updater move an image tag written apart from its image (a chart value, a `set` block, a variable default) on the registry the marker names, with a digest written beside the tag moving only together with it'
+time: '2026-12-16T19:14:22.277198351Z'

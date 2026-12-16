@@ -1257,6 +1257,14 @@ changelog. They never reach `sourceResolver` or the provider: the registry that 
   (`ImageManifestRepository.ManifestDigest`: a HEAD on the manifest accepting the OCI index and Docker
   manifest list first, `Docker-Content-Digest`, a GET and its hash when the header is missing, anything but
   SHA-256 refused). No digest, no move: the pin is reported as `heldNoDigest`.
+- **Marker** (`markedImageReference`). A literal holding only a tag, or a tag and its digest
+  (`bareTagPattern`), is read as the image an `autoupdate:image <name>` comment after it on its line
+  names (`imageMarkerPattern`), provided no other string sits between them; the pin is `marked` and
+  rewrites only the tag and digest. A marker whose name carries a tag or a digest, or is no image
+  name, is logged and ignored. An unmarked tag is never read.
+- **No digest refresh.** A digest is resolved only for the tag a pin moves to: a pin whose tag stays
+  is never touched, whatever its tag now resolves to, and a pin without a digest never gains one. Do
+  not add a same-tag refresh to `.tf`/`.hcl` pins; digests there are the repository's own choice.
 - **Rewrite** (`applyRegistryImageUpgrade`). The quoted literal on the pin's line, at the column it was
   read, or as the only copy on that line when an earlier edit of the line (a chart version, rewritten
   first) moved it; anything else leaves the file. Only the tag and digest characters change.
