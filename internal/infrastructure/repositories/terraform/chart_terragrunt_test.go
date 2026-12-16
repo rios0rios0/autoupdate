@@ -387,7 +387,7 @@ func TestApplyUpdatesLeavesTerragruntInputsItCannotRead(t *testing.T) {
 		config string
 	}{
 		{
-			name: "should leave an input read from a dependency",
+			name: "should leave an input read from a dependency it does not declare",
 			config: terragruntConfig("${get_path_to_repo_root()}//stacks/web",
 				"inputs = {\n  chart_version = dependency.base.outputs.version\n}\n"),
 		},
@@ -521,7 +521,8 @@ func TestApplyUpdatesReportsTerragruntInputsItCannotRead(t *testing.T) {
 			t,
 			result.PRDescription,
 			"| `example-chart` | stacks/web/main.tf (`var.chart_version`) | — | — | "+
-				"the Terragrunt input at `environments/dev/terragrunt.hcl:6` sets `chart_version` from an expression |",
+				"the Terragrunt input at `environments/dev/terragrunt.hcl:6` reads a dependency output: "+
+				"no dependency `base` is declared |",
 		)
 	})
 }

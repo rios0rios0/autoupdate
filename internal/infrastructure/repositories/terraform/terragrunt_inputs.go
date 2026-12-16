@@ -16,6 +16,7 @@ const (
 	terragruntBlockTerraform = "terraform"
 	terragruntBlockInclude   = "include"
 	terragruntInputs         = "inputs"
+	terragruntBlockDep       = "dependency"
 
 	// terragruntDefaultParent is the file find_in_parent_folders looks for when it is given
 	// no name.
@@ -57,6 +58,8 @@ type terragruntConfig struct {
 	includes []string
 	inputs   hclsyntax.Expression
 	locals   map[string][]hclsyntax.Expression
+	// dependencies are the config_path of each dependency block, by name.
+	dependencies map[string]hclsyntax.Expression
 }
 
 // terragruntScan is the Terragrunt configurations of a repository, in the order their files
@@ -115,11 +118,12 @@ func parseTerragruntConfig(source sourceFile) (*terragruntConfig, []hclsyntax.Ex
 	}
 
 	config := &terragruntConfig{
-		file:     &terraformFile{sourceFile: source, body: body},
-		source:   nil,
-		includes: nil,
-		inputs:   nil,
-		locals:   make(map[string][]hclsyntax.Expression),
+		file:         &terraformFile{sourceFile: source, body: body},
+		source:       nil,
+		includes:     nil,
+		inputs:       nil,
+		locals:       make(map[string][]hclsyntax.Expression),
+		dependencies: make(map[string]hclsyntax.Expression),
 	}
 	if attr, found := body.Attributes[terragruntInputs]; found {
 		config.inputs = attr.Expr
@@ -134,6 +138,10 @@ func parseTerragruntConfig(source sourceFile) (*terragruntConfig, []hclsyntax.Ex
 		case terragruntBlockInclude:
 			if attr, found := block.Body.Attributes["path"]; found {
 				includes = append(includes, attr.Expr)
+			}
+		case terragruntBlockDep:
+			if attr, found := block.Body.Attributes["config_path"]; found && len(block.Labels) == 1 {
+				config.dependencies[block.Labels[0]] = attr.Expr
 			}
 		case terraformBlockLocals:
 			for name, attr := range block.Body.Attributes {
@@ -203,7 +211,11 @@ func (t *terragruntScan) findInParentFolders(dir string, call *hclsyntax.Functio
 // it is a branch the scan cannot follow, which neither moves nor counts as setting the
 // variable. setByAll reports whether at least one configuration names the module and every
 // one that does sets the variable, so that the module's default deploys nowhere.
-func (t *terragruntScan) inputChain(dir, variable string, guard func(terragruntUnit) string) (chartChain, bool) {
+func (t *terragruntScan) inputChain(
+	dir, variable string,
+	guard func(terragruntUnit) string,
+	hop outputHop,
+) (chartChain, bool) {
 	chain := chartChain{sites: nil, hold: holdNone, blocked: nil}
 	if t == nil {
 		return chain, false
@@ -228,7 +240,12 @@ func (t *terragruntScan) inputChain(dir, variable string, guard func(terragruntU
 		}
 		sets := false
 		for _, config := range unit.configs {
-			found := config.inputChain(variable, &chain)
+			found := config.inputChain(variable, &chain, func(value hclsyntax.Expression) (chartChain, bool) {
+				if hop == nil {
+					return chartChain{sites: nil, hold: holdNone, blocked: nil}, false
+				}
+				return hop(unit, config, value)
+			})
 			sets = sets || found
 		}
 		setByAll = setByAll && sets
@@ -266,12 +283,17 @@ func (t *terragruntScan) unit(configPath string) terragruntUnit {
 	return unit
 }
 
+// sourcePath reads the unit's source, in the context of the file it is written in.
+func (u terragruntUnit) sourcePath() (string, bool) {
+	return localPathIn(pathContext{dir: u.dir, configDir: path.Dir(u.sourceFile.file.path)}, u.source)
+}
+
 // computed reports whether the unit's source has a segment Terragrunt computes.
 func (u terragruntUnit) computed() bool {
 	if u.source == nil {
 		return false
 	}
-	resolved, ok := localPath(u.dir, u.source)
+	resolved, ok := u.sourcePath()
 	return ok && strings.Contains(resolved, sourceSegmentPlaceholder)
 }
 
@@ -287,7 +309,7 @@ func (u terragruntUnit) names(dir string) bool {
 	if u.source == nil {
 		return false
 	}
-	resolved, ok := localPath(u.dir, u.source)
+	resolved, ok := u.sourcePath()
 	if !ok {
 		return false
 	}
@@ -308,6 +330,22 @@ func (u terragruntUnit) names(dir string) bool {
 // sharing a segment with text makes the path unreadable. Terragrunt's `//`, which splits a module's path from what it
 // downloads with it, is read as a plain separator.
 func localPath(dir string, expr hclsyntax.Expression) (string, bool) {
+	return localPathIn(pathContext{dir: dir, configDir: ""}, expr)
+}
+
+// pathContext is where a path is read: the directory of the configuration Terragrunt runs,
+// and that of the file the path is written in, which an included file does not share, or ""
+// when it is not known.
+type pathContext struct {
+	dir       string
+	configDir string
+}
+
+// localPathIn reads a path the way localPath does, in context, where
+// path_relative_to_include() is also read: the path from the file it is written in to the
+// configuration Terragrunt runs.
+func localPathIn(context pathContext, expr hclsyntax.Expression) (string, bool) {
+	dir := context.dir
 	var parts []hclsyntax.Expression
 	switch typed := expr.(type) {
 	case *hclsyntax.TemplateExpr:
@@ -318,7 +356,7 @@ func localPath(dir string, expr hclsyntax.Expression) (string, bool) {
 		return "", false
 	}
 
-	written, rooted, ok := writePath(dir, parts)
+	written, rooted, ok := writePath(context, parts)
 	if !ok || strings.Contains(written, "::") || strings.Contains(written, "?") {
 		return "", false
 	}
@@ -340,7 +378,7 @@ func localPath(dir string, expr hclsyntax.Expression) (string, bool) {
 // writePath spells out the parts of a path template, a segment Terragrunt computes as the
 // placeholder, with `//` read as `/`, and reports whether it starts from the repository's
 // root or from dir, both relative to the root.
-func writePath(dir string, parts []hclsyntax.Expression) (string, bool, bool) {
+func writePath(context pathContext, parts []hclsyntax.Expression) (string, bool, bool) {
 	var sb strings.Builder
 	rooted := false
 	for index, part := range parts {
@@ -349,16 +387,12 @@ func writePath(dir string, parts []hclsyntax.Expression) (string, bool, bool) {
 			continue
 		}
 		if call, ok := part.(*hclsyntax.FunctionCallExpr); ok {
-			if index == 0 && len(call.Args) == 0 && terragruntRootFunctions[call.Name] {
-				rooted = true
-				continue
-			}
-			value, known := evaluatePathCall(call, dir)
+			text, fromRoot, known := writeCall(context, call, index == 0)
 			if !known {
 				return "", false, false
 			}
-			rooted = rooted || index == 0
-			sb.WriteString(value)
+			rooted = rooted || fromRoot
+			sb.WriteString(text)
 			continue
 		}
 		if !isWholeSegment(sb.String(), parts[index+1:]) {
@@ -367,6 +401,37 @@ func writePath(dir string, parts []hclsyntax.Expression) (string, bool, bool) {
 		sb.WriteString(sourceSegmentPlaceholder)
 	}
 	return strings.ReplaceAll(sb.String(), "//", "/"), rooted, true
+}
+
+// writeCall spells out a call in a path template, and reports whether the path then starts
+// from the repository's root or from the configuration's directory, which only a call that
+// starts the path can do.
+func writeCall(context pathContext, call *hclsyntax.FunctionCallExpr, first bool) (string, bool, bool) {
+	if first && len(call.Args) == 0 && terragruntRootFunctions[call.Name] {
+		return "", true, true
+	}
+	if call.Name == "path_relative_to_include" && len(call.Args) == 0 {
+		relative, known := relativeToInclude(context)
+		return relative, false, known
+	}
+	value, known := evaluatePathCall(call, context.dir)
+	return value, first, known
+}
+
+// relativeToInclude evaluates path_relative_to_include(): the path from the directory of the
+// file it is written in to the configuration Terragrunt runs, "." when they are the same.
+func relativeToInclude(context pathContext) (string, bool) {
+	if context.configDir == "" {
+		return "", false
+	}
+	if context.dir == context.configDir {
+		return ".", true
+	}
+	if context.configDir == "." {
+		return context.dir, true
+	}
+	relative, found := strings.CutPrefix(context.dir, context.configDir+"/")
+	return relative, found
 }
 
 // isWholeSegment reports whether an interpolation written after before, and followed by the
@@ -419,7 +484,7 @@ func literalPart(part hclsyntax.Expression) (string, bool) {
 // are read; within them a value is a literal, a local holding one, or an entry of a local map
 // of literals -- every entry, when the key is computed. Anything else is a branch the scan
 // cannot follow, logged, reported and left.
-func (c *terragruntConfig) inputChain(variable string, chain *chartChain) bool {
+func (c *terragruntConfig) inputChain(variable string, chain *chartChain, follow inputFollower) bool {
 	if c.inputs == nil {
 		return false
 	}
@@ -432,7 +497,7 @@ func (c *terragruntConfig) inputChain(variable string, chain *chartChain) bool {
 			}
 			found = true
 			chain.hold = max(chain.hold, holdOn(c.file.content, item.ValueExpr.Range().End.Byte))
-			c.addValueSites(variable, item.ValueExpr, chain)
+			c.addValueSites(variable, item.ValueExpr, chain, follow)
 		}
 	}
 	return found
@@ -479,11 +544,20 @@ func (c *terragruntConfig) objectsOf(expr hclsyntax.Expression) []*hclsyntax.Obj
 }
 
 // addValueSites adds to chain the literals an input's value reaches.
-func (c *terragruntConfig) addValueSites(variable string, value hclsyntax.Expression, chain *chartChain) {
+func (c *terragruntConfig) addValueSites(
+	variable string,
+	value hclsyntax.Expression,
+	chain *chartChain,
+	follow inputFollower,
+) {
 	values := []hclsyntax.Expression{value}
 	if _, ok := stringLiteral(c.file, value); !ok {
 		resolved, isLocal := c.localValues(value)
 		if !isLocal {
+			if followed, handled := follow(value); handled {
+				chain.join(followed)
+				return
+			}
 			c.leave(variable, value, chain)
 			return
 		}

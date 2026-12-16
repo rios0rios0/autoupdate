@@ -1225,8 +1225,15 @@ a chart's versions come from its chart repository, not from the organization's t
   `get_terragrunt_dir()` (of the including unit) and `basename`/`dirname` of it, or relative to the unit;
   `//` is a plain separator, and a remote source names nothing. Inputs are an `inputs` object or a
   `merge(...)` of objects and locals; a value is a literal, `local.x`, `local.m.k`, `local.m["k"]`, or
-  `local.m[computed]`, which makes every value of the map a place. Anything else (`dependency.*`,
-  functions, conditionals, `read_terragrunt_config`) ends that branch, reported like an unreadable call.
+  `local.m[computed]`, which makes every value of the map a place. A value
+  `dependency.<x>.outputs.<o>[.<key>...]` is followed by `dependencyOutputHop`
+  (`dependency_outputs.go`): the unit's first `dependency "<x>"` block, its `config_path` read by
+  `localPathIn` (where `path_relative_to_include()` is the path from the file holding the block to the
+  unit; a computed segment ends the branch), the configuration there, every root module its source
+  names that declares `output "<o>"`, the object keys of the output's value, and the `var.<v>` at the end,
+  directly or through module locals (`variableBehind`), whose `variableChain` joins the chain, in both
+  the `chartFeeds` walk and the real one. Anything else (functions, conditionals, templates,
+  `read_terragrunt_config`) ends that branch, reported like an unreadable call.
   A whole segment computed from a local (`stacks/${local.cloud}`) matches any one directory, and such a
   unit is used for a chain only when every other directory it matches that declares the variable feeds
   it into the same chart (`computedSourceGuard`, from `chartFeeds`, a first walk of every release that

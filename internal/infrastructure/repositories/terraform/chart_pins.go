@@ -23,6 +23,7 @@ const (
 	terraformBlockResource = "resource"
 	terraformBlockVariable = "variable"
 	terraformBlockLocals   = "locals"
+	terraformBlockOutput   = "output"
 
 	// resourceLabelCount is how many labels a resource block carries: its type and its name.
 	resourceLabelCount = 2
@@ -139,6 +140,14 @@ type moduleDir struct {
 	variables map[string][]variableDeclaration
 	locals    map[string][]hclsyntax.Expression
 	calls     []moduleCall
+	// outputs are the module's output blocks, by name.
+	outputs map[string][]outputDeclaration
+}
+
+// outputDeclaration is an output block, and the value it gives.
+type outputDeclaration struct {
+	file  *terraformFile
+	value hclsyntax.Expression
 }
 
 // variableDeclaration is a variable block, and the default it declares, if any.
@@ -479,6 +488,7 @@ func parseModuleDir(sources []sourceFile) *moduleDir {
 		variables: make(map[string][]variableDeclaration),
 		locals:    make(map[string][]hclsyntax.Expression),
 		calls:     nil,
+		outputs:   make(map[string][]outputDeclaration),
 	}
 	for _, source := range sources {
 		parsed, diags := hclsyntax.ParseConfig([]byte(source.content), source.path, hcl.InitialPos)
@@ -510,6 +520,11 @@ func (m *moduleDir) add(file *terraformFile) {
 			}
 		case block.Type == terraformBlockModule && len(block.Labels) == 1:
 			m.calls = append(m.calls, moduleCall{file: file, block: block})
+		case block.Type == terraformBlockOutput && len(block.Labels) == 1:
+			if attr, ok := block.Body.Attributes["value"]; ok {
+				name := block.Labels[0]
+				m.outputs[name] = append(m.outputs[name], outputDeclaration{file: file, value: attr.Expr})
+			}
 		}
 	}
 }
@@ -612,7 +627,8 @@ func (s *chartScan) variableChain(dir, variable string, walk *chainWalk) (chartC
 		chain.join(s.callerChain(call, argument, variable, walk))
 	}
 	if len(callers) == 0 {
-		inputs, setByAll := s.terragrunt.inputChain(dir, variable, s.computedSourceGuard(dir, variable, walk))
+		inputs, setByAll := s.terragrunt.inputChain(dir, variable, s.computedSourceGuard(dir, variable, walk),
+			s.dependencyOutputHop(walk))
 		chain.join(inputs)
 		deploysDefault = !setByAll
 	}
