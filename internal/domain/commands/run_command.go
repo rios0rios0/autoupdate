@@ -438,6 +438,7 @@ func (it *RunCommand) collectApplicableUpdaters(
 			AllowMajorUpdates:      entities.MajorUpdatesAllowed(settings),
 			PrepareMajorMigrations: entities.PrepareMajorMigrationsEnabled(settings),
 			ImageRegistries:        entities.ConfiguredImageRegistries(settings),
+			ImageMirrors:           entities.ConfiguredImageMirrors(settings),
 		}
 		if updaterCfg, ok := settings.Updaters[u.Name()]; ok {
 			opts.AutoComplete = updaterCfg.IsAutoComplete()

@@ -72,22 +72,7 @@ func (r ImageRegistryRule) ImageRepository(image string) string {
 
 // Covers reports whether the rule applies to the file at filePath in repo.
 func (r ImageRegistryRule) Covers(repo Repository, filePath string) bool {
-	if len(r.Repositories) > 0 {
-		if matched, _ := MatchesExcludePattern(repo, r.Repositories); !matched {
-			return false
-		}
-	}
-	if len(r.Paths) == 0 {
-		return true
-	}
-
-	name := normalizeRepositoryPath(filePath)
-	for _, pattern := range r.Paths {
-		if matchPathGlob(normalizeRepositoryPath(pattern), name) {
-			return true
-		}
-	}
-	return false
+	return coversFile(r.Repositories, r.Paths, repo, filePath)
 }
 
 // ImageRegistriesFor returns the rules covering the file at filePath in repo, in

@@ -280,7 +280,7 @@ with `MergeUpdatersConfig` afterwards. Apply is atomic, and a comments-only docu
 
 Only the operator's layer is `ScopeOperator`. The other three decode through
 `RestrictedConfig`, which has **no field** for `providers`, any credential,
-`aggregate_branch_prefix`, `concurrency` or `image_registries` -- enforcement by schema, not by
+`aggregate_branch_prefix`, `concurrency`, `image_registries` or `image_mirrors` -- enforcement by schema, not by
 a check that has to run at the right moment. `operatorOnlyKeys` only reports what was ignored. One field it *does*
 have is accepted in one direction only: `cleanup_stale_branches` may be switched **off** by
 a restricted layer and never on (`acceptSwitchOff`). Off can only ever remove an action, and
@@ -1181,6 +1181,44 @@ the host (`credHelpers`, else `credsStore`) before the `auths` entry. Only a bar
 the lookup is lazy so a public registry never reaches the store, and a credential is only ever looked up
 by, and sent for, its own host. Tests drive it against `httptest.NewTLSServer` and stub the helper runner;
 `TestRunCredentialHelper` runs a real helper script from `PATH`.
+
+### Image References in Terraform and Terragrunt Files
+
+Besides the bare-name pins above, the Terraform updater moves every string literal of a `.tf` or `.hcl`
+file that is a whole image reference with a version tag (`registry_image_pins.go`,
+`registry_image_upgrades.go`), as `depKindRegistryImage` dependencies of the same plan, pull request and
+changelog. They never reach `sourceResolver` or the provider: the registry that serves an image versions it.
+
+- **Scan** (`scanRegistryImagePins`). Every `hclsyntax.TemplateExpr` that is one literal with no escape
+  sequence (`stringLiteral`), in any attribute, object keys excepted (`ObjectConsKeyExpr`). `parseImageReference`
+  follows the Docker rule -- the first segment is a host only when it holds a `.` or `:` or is `localhost`
+  -- and rejects what only looks like a reference: a bare `sha256:<hex>`, a one-segment hostless name with
+  a dot (a service address), a name with no letter (`11:00`). A digest-only reference and a tag
+  `imagetag.ParsePinned` cannot read are logged and dropped before any request. `deploysImagePins` applies
+  as for the bare-name scan. In an `.hcl` file a literal `imagePinPattern` matches belongs to the bare-name
+  scan alone (`claimedImageLiterals`, keyed by the literal's start offset), so an internal `api:1.4.0`
+  is never looked up on Docker Hub.
+- **Registry** (`upstreamOf`). An `image_mirrors` rule (`entities.ImageMirrorRule`, operator-only like
+  `image_registries`, validated in `ValidateSettings`) maps a prefix to the registry it mirrors; else the
+  written host; else Docker Hub, with `library/` for one segment. `ociregistry.APIHost` sends `docker.io`
+  to `registry-1.docker.io`. The client is `ociregistry.NewAnonymousRegistryRepository`: the repository
+  names the host, so the operator's credentials never reach it (the reason `helmchart` is anonymous too).
+  `image_registries` rules are not applied to this kind: `ImageRepository()` would prefix a namespace to a
+  full reference.
+- **Resolve-or-skip** (`registryImagePlanner.plan`). The current tag must be in the registry's listing, or
+  the literal is not a pin; a registry that cannot be asked leaves it. The choice is the Dockerfile rule
+  (`internal/support/imagetag`: same suffix, same precision, same leading `v`, `allow_major_updates`, and
+  with majors refused a three-part tag stays on its minor), so a four-part tag is not readable and is
+  skipped. Hold markers as for the bare-name pins, except that `autoupdate:hold-major` is the
+  Dockerfile rule with majors refused, so a three-part tag stays on its minor (`heldMinor` names
+  the newer minor it did not take).
+- **Digests**. A pin carrying `@sha256:` moves only with the new tag's digest
+  (`ImageManifestRepository.ManifestDigest`: a HEAD on the manifest accepting the OCI index and Docker
+  manifest list first, `Docker-Content-Digest`, a GET and its hash when the header is missing, anything but
+  SHA-256 refused). No digest, no move: the pin is reported as `heldNoDigest`.
+- **Rewrite** (`applyRegistryImageUpgrade`). The quoted literal on the pin's line, at the column it was
+  read, or as the only copy on that line when an earlier edit of the line (a chart version, rewritten
+  first) moved it; anything else leaves the file. Only the tag and digest characters change.
 
 ### Helm Chart Pins in Terraform
 

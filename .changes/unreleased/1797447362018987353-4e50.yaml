@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added third-party container image references to the Terraform updater: any whole image reference with a version tag in a `.tf` or `.hcl` file (a variable default, a local, a Terragrunt input, a `set` or `env` value) now moves to the newest tag of the same suffix and precision that its registry confirms, read anonymously over the OCI Distribution API, with an `@sha256:` digest re-pinned to the new tag''s multi-architecture index digest (or the pin left alone when it cannot be resolved), and with the new operator-only `image_mirrors` setting mapping a pull-through cache''s path prefix to the registry it mirrors'
+time: '2026-12-16T18:56:02.018921266Z'

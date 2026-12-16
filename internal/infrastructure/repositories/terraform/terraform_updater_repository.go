@@ -39,12 +39,17 @@ const (
 // depKind distinguishes Terraform module references (in .tf files), container
 // image references (in .hcl / Terragrunt files) and the chart versions
 // helm_release resources pin (in .tf files).
+//
+// An image comes in two kinds: one an .hcl file pins by its bare name, an image of the
+// organization versioned by the tags of the repository that builds it, and one a .tf or .hcl
+// file pins by its full reference, versioned by the registry that serves it.
 type depKind int
 
 const (
 	depKindModule depKind = iota
 	depKindImage
 	depKindChart
+	depKindRegistryImage
 )
 
 // kindDescription is how a kind of dependency is named in a pull request and a changelog.
@@ -59,9 +64,10 @@ type kindDescription struct {
 //
 //nolint:gochecknoglobals // read-only lookup table
 var kindDescriptions = map[depKind]kindDescription{
-	depKindModule: {label: terraformBlockModule, subject: entities.SubjectTerraformModule},
-	depKindImage:  {label: "image", subject: entities.SubjectContainerImage},
-	depKindChart:  {label: "chart", subject: entities.SubjectHelmChart},
+	depKindModule:        {label: terraformBlockModule, subject: entities.SubjectTerraformModule},
+	depKindImage:         {label: "image", subject: entities.SubjectContainerImage},
+	depKindChart:         {label: "chart", subject: entities.SubjectHelmChart},
+	depKindRegistryImage: {label: "image", subject: entities.SubjectContainerImage},
 }
 
 // UpdaterRepository implements repositories.UpdaterRepository for Terraform module dependencies.
@@ -78,14 +84,24 @@ type UpdaterRepository struct {
 	// read once however many pins and repositories being updated ask for it. Nil means no
 	// chart pin moves.
 	charts repositories.ChartIndexRepository
+
+	// images is asked which tags, and which digests, a registry holds for the images a .tf or
+	// .hcl file pins by their full reference. It never sends a credential: the repository being
+	// updated names the host. Nil means no such pin moves.
+	images repositories.ImageManifestRepository
 }
 
 var _ repositories.PathScoper = (*UpdaterRepository)(nil)
 
-// NewUpdaterRepository creates a new Terraform updater, which asks container registries
-// with the credentials the Docker configuration holds, and chart repositories anonymously.
+// NewUpdaterRepository creates a new Terraform updater, which asks the registries an
+// image_registries rule names with the credentials the Docker configuration holds, and chart
+// repositories and the registries a repository's image references name anonymously.
 func NewUpdaterRepository() repositories.UpdaterRepository {
-	return &UpdaterRepository{registry: ociregistry.NewRegistryRepository(), charts: helmchart.NewIndexRepository()}
+	return &UpdaterRepository{
+		registry: ociregistry.NewRegistryRepository(),
+		charts:   helmchart.NewIndexRepository(),
+		images:   ociregistry.NewAnonymousRegistryRepository(),
+	}
 }
 
 // NewUpdaterRepositoryWithDeps creates a Terraform updater that asks registries and chart
@@ -93,8 +109,9 @@ func NewUpdaterRepository() repositories.UpdaterRepository {
 func NewUpdaterRepositoryWithDeps(
 	registry repositories.ImageRegistryRepository,
 	charts repositories.ChartIndexRepository,
+	images repositories.ImageManifestRepository,
 ) repositories.UpdaterRepository {
-	return &UpdaterRepository{registry: registry, charts: charts}
+	return &UpdaterRepository{registry: registry, charts: charts, images: images}
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
@@ -233,6 +250,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 		if !scope.Includes(relPath) {
 			continue
 		}
+		allDeps = append(allDeps, scanRegistryImagePins(content, relPath, nil)...)
 		deps := scanTerraformFile(content, relPath)
 		for _, dep := range deps {
 			allDeps = append(allDeps, depWithContent{
@@ -256,7 +274,7 @@ func (u *UpdaterRepository) localScanAllDependencies(repoDir string, scope entit
 			logger.Warnf("[terraform] Failed to read %s: %v", relPath, readErr)
 			continue
 		}
-		allDeps = append(allDeps, scanHCLFile(string(data), relPath)...)
+		allDeps = append(allDeps, scanImageFile(string(data), relPath)...)
 	}
 
 	return allDeps
@@ -289,6 +307,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 		}
 
 		tfSources = append(tfSources, sourceFile{path: f.Path, content: content})
+		allDeps = append(allDeps, scanRegistryImagePins(content, f.Path, nil)...)
 		deps := scanTerraformFile(content, f.Path)
 		for _, dep := range deps {
 			allDeps = append(allDeps, depWithContent{
@@ -320,7 +339,7 @@ func (u *UpdaterRepository) scanAllDependencies(
 			continue
 		}
 
-		allDeps = append(allDeps, scanHCLFile(content, f.Path)...)
+		allDeps = append(allDeps, scanImageFile(content, f.Path)...)
 	}
 
 	return allDeps
@@ -354,7 +373,8 @@ func (u *UpdaterRepository) planUpgrades(
 	sources := make(map[sourceKey]resolvedSource)
 
 	var plan upgradePlan
-	for _, dc := range allDeps {
+	others := plan.addRegistryImages(ctx, newRegistryImagePlanner(u.images, opts, repo), allDeps)
+	for _, dc := range others {
 		if dc.Kind == depKindChart {
 			task, held := charts.plan(ctx, dc)
 			if held != nil {
@@ -455,6 +475,9 @@ type depWithContent struct {
 	// Hold is what the hold markers on an image pin's line ask of it; holdNone for any other
 	// kind, a chart pin carrying its own in Chart.
 	Hold pinHold
+	// Image is the literal an image pinned by its full reference is written as; nil for any
+	// other kind.
+	Image *registryImagePin
 }
 
 type upgradeTask struct {
@@ -464,6 +487,9 @@ type upgradeTask struct {
 	kind        depKind
 	// chart is what a chart upgrade moves besides the version; nil for any other kind.
 	chart *chartUpgrade
+	// image is the literal an upgrade of an image pinned by its full reference rewrites; nil for
+	// any other kind.
+	image *registryImageUpgrade
 }
 
 // --- scanning ---
@@ -629,6 +655,14 @@ func scanHCLFile(content, filePath string) []depWithContent {
 	return deps
 }
 
+// scanImageFile returns the image pins of an .hcl file: those it pins by bare name, read as the
+// organization's own images (scanHCLFile), and those it pins by their full reference. A literal
+// the first kind reads is never read as the second.
+func scanImageFile(content, filePath string) []depWithContent {
+	deps := scanHCLFile(content, filePath)
+	return append(deps, scanRegistryImagePins(content, filePath, claimedImageLiterals(content))...)
+}
+
 // deploysImagePins reports whether the image pins of the .hcl file at filePath deploy
 // anything. A Terraform test file (`*.tftest.hcl`) pins what its assertions expect, its mock
 // data (`*.tfmock.hcl`) what its mock providers return, and a file under a directory of
@@ -748,6 +782,8 @@ func applyUpgrades(tasks []upgradeTask) []entities.FileChange {
 		switch t.kind {
 		case depKindImage:
 			content = applyImageVersionUpgrade(content, t.dep, t.newVersion)
+		case depKindRegistryImage:
+			content = applyRegistryImageUpgrade(content, t)
 		case depKindModule:
 			content = applyVersionUpgrade(content, t.dep, t.newVersion)
 		case depKindChart:
@@ -1101,7 +1137,7 @@ func countByKind(tasks []upgradeTask) (int, int) {
 		switch t.kind {
 		case depKindModule:
 			moduleCount++
-		case depKindImage:
+		case depKindImage, depKindRegistryImage:
 			imageCount++
 		case depKindChart:
 		}

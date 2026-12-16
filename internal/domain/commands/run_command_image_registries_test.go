@@ -51,4 +51,35 @@ func TestRunCommandHandsTheImageRegistriesToTheUpdaters(t *testing.T) {
 		require.Len(t, received, 1, "the updater should have run against the clone")
 		assert.Equal(t, rules, received[0])
 	})
+	t.Run("should give an updater the operator's image_mirrors rules", func(t *testing.T) {
+		// given
+		t.Setenv("HOME", t.TempDir())
+		rules := []entities.ImageMirrorRule{{Prefix: "mirror/dockerhub", Registry: "docker.io"}}
+
+		var (
+			mu       sync.Mutex
+			received [][]entities.ImageMirrorRule
+		)
+		updater := repositorydoubles.NewSpyLocalUpdaterRepositoryBuilder().
+			WithUpdaterName("terraform").
+			WithDetectResult(true).
+			WithApplyUpdateFn(func(_ string, opts entities.UpdateOptions) (*domainRepos.LocalUpdateResult, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				received = append(received, opts.ImageMirrors)
+				return nil, domainRepos.ErrNoUpdatesNeeded
+			}).
+			BuildSpy()
+		cmd := newLocalRunCommandOfMany([]string{newBareRemoteWithBranches(t)}, updater)
+		settings := localRunSettings()
+		settings.ImageMirrors = rules
+
+		// when
+		err := cmd.Execute(context.Background(), settings, commands.RunOptions{})
+
+		// then
+		require.NoError(t, err)
+		require.Len(t, received, 1, "the updater should have run against the clone")
+		assert.Equal(t, rules, received[0])
+	})
 }
