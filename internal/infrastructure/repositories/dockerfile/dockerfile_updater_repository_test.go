@@ -319,17 +319,64 @@ COPY --from=builder /app /app
 		assert.Equal(t, "3.12-slim-bullseye", refs[0].CurrentVer)
 	})
 
-	t.Run("should skip non-Docker Hub registry images", func(t *testing.T) {
+	t.Run("should read images on any registry", func(t *testing.T) {
 		t.Parallel()
 
 		// given
-		content := "FROM ghcr.io/org/myapp:1.2.3\n"
+		content := "FROM ghcr.io/example/app:1.2.3\nFROM registry.example.com:5000/team/app:2.0\n"
 
 		// when
 		refs := dockerfile.ScanDockerfile(content, "Dockerfile")
 
 		// then
-		assert.Empty(t, refs)
+		require.Len(t, refs, 2)
+		assert.Equal(t, "ghcr.io/example/app", refs[0].Name)
+		assert.Equal(t, "registry.example.com:5000/team/app", refs[1].Name)
+		assert.Equal(t, "2.0", refs[1].CurrentVer)
+	})
+
+	t.Run("should read clauses in a file with CRLF line endings", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		content := "FROM golang:1.21\r\nFROM python:3.13 AS build\r\n"
+
+		// when
+		refs := dockerfile.ScanDockerfile(content, "Dockerfile")
+
+		// then
+		require.Len(t, refs, 2)
+		assert.Equal(t, "1.21", refs[0].CurrentVer)
+		assert.Equal(t, "3.13", refs[1].CurrentVer)
+	})
+
+	t.Run("should read a version written after a word prefix", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		content := "FROM ghcr.io/example/app:bookworm-1.2.3\n"
+
+		// when
+		refs := dockerfile.ScanDockerfile(content, "Dockerfile")
+
+		// then
+		require.Len(t, refs, 1)
+		assert.Equal(t, "bookworm-1.2.3", refs[0].CurrentVer)
+	})
+
+	t.Run("should skip a tag that is not a version unless a digest is pinned beside it", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		content := "FROM busybox:latest\nFROM busybox:stable@sha256:" +
+			"1111111111111111111111111111111111111111111111111111111111111111\n"
+
+		// when
+		refs := dockerfile.ScanDockerfile(content, "Dockerfile")
+
+		// then
+		require.Len(t, refs, 1)
+		assert.Equal(t, "stable", refs[0].CurrentVer)
 	})
 }
 
@@ -1004,9 +1051,12 @@ func TestDetermineUpgrades(t *testing.T) { //nolint:paralleltest // package-leve
 func TestCreateUpdatePRsWithDryRun(
 	t *testing.T,
 ) {
-	t.Run("should return empty when no Docker Hub images found", func(t *testing.T) {
+	t.Run("should return empty when the registry holds no newer tag", func(t *testing.T) {
 		// given
-		content := "FROM ghcr.io/org/myapp:1.2.3\n"
+		content := "FROM ghcr.io/example/app:1.2.3\n"
+		images := &repositorydoubles.StubImageRegistryRepository{
+			Tags: map[string][]string{"ghcr.io/example/app": {"1.2.3"}},
+		}
 		provider := repositorydoubles.NewSpyProviderRepositoryBuilder().
 			WithFiles([]entities.File{
 				{Path: "Dockerfile", IsDir: false},
@@ -1019,11 +1069,12 @@ func TestCreateUpdatePRsWithDryRun(
 		opts := entities.UpdateOptions{}
 
 		// when
-		prs, err := dockerfile.NewUpdaterRepository().CreateUpdatePRs(t.Context(), provider, repo, opts)
+		prs, err := dockerfile.NewUpdaterRepositoryWithDeps(images).CreateUpdatePRs(t.Context(), provider, repo, opts)
 
 		// then
 		require.NoError(t, err)
 		assert.Empty(t, prs)
+		assert.Equal(t, []string{"ghcr.io/example/app"}, images.Lookups)
 	})
 
 	//nolint:paralleltest // package-level registry function is overridden

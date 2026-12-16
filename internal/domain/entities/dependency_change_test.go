@@ -334,6 +334,25 @@ func TestDependencyChangeKey(t *testing.T) {
 		assert.Equal(t, alpine.Key(), laterAlpine.Key())
 	})
 
+	t.Run("should key a refreshed digest by its tag's variant", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		first := entities.DependencyChange{
+			Subject: entities.SubjectDockerBaseImage, Name: "busybox", To: "1.36.1@sha256:222222222222",
+		}
+		second := entities.DependencyChange{
+			Subject: entities.SubjectDockerBaseImage, Name: "busybox", To: "1.36.1@sha256:333333333333",
+		}
+		musl := entities.DependencyChange{
+			Subject: entities.SubjectDockerBaseImage, Name: "busybox", To: "1.36.1-musl@sha256:333333333333",
+		}
+
+		// when / then
+		assert.Equal(t, first.Key(), second.Key())
+		assert.NotEqual(t, second.Key(), musl.Key())
+	})
+
 	t.Run("should key a version pin by its subject alone", func(t *testing.T) {
 		t.Parallel()
 
@@ -380,6 +399,22 @@ func TestDependencyEntriesSurviveReleaseDeduplication(t *testing.T) {
 			{goModule("github.com/foo/bar/v2", "v2.0.0", "v2.1.0")},
 			{{Subject: entities.SubjectDockerBaseImage, Name: "redis", From: "7.2-alpine", To: "7.4-alpine"}},
 			{{Subject: entities.SubjectDockerBaseImage, Name: "nginx", From: "1.25-alpine", To: "1.27-alpine"}},
+			{
+				{
+					Subject: entities.SubjectDockerBaseImage,
+					Name:    "busybox",
+					From:    "1.36.1@sha256:111111111111",
+					To:      "1.36.1@sha256:222222222222",
+				},
+			},
+			{
+				{
+					Subject: entities.SubjectDockerBaseImage,
+					Name:    "ghcr.io/example/app",
+					From:    "1.2.3@sha256:111111111111",
+					To:      "1.2.3@sha256:222222222222",
+				},
+			},
 			{{Subject: entities.SubjectContainerImage, Name: "redis", From: "7.2-alpine", To: "7.4-alpine"}},
 			{{Subject: entities.SubjectContainerImage, Name: "nginx", From: "1.25-alpine", To: "1.27-alpine"}},
 			{{Subject: entities.SubjectTerraformModule, Name: "vpc", From: "5.0.0", To: "5.1.0"}},

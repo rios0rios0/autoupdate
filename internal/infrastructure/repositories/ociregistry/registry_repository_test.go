@@ -178,6 +178,28 @@ func TestRegistryRepositoryListTagsAnonymously(t *testing.T) {
 		assert.Equal(t, []string{"0.0.1", "0.0.2", "0.0.3"}, tags)
 	})
 
+	t.Run("should ask for a thousand tags a page and follow the registry's next page as named", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		var mu sync.Mutex
+		var sizes []string
+		client, host := newRegistry(t, &credentialStoreStub{}, func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			sizes = append(sizes, r.URL.Query().Get("n"))
+			mu.Unlock()
+			pagedRegistry(w, r)
+		})
+
+		// when
+		tags, err := client.ListTags(t.Context(), host, "team/api")
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, []string{"0.0.1", "0.0.2", "0.0.3"}, tags)
+		assert.Equal(t, []string{"1000", "2"}, sizes)
+	})
+
 	t.Run("should answer no tags when the registry holds no such repository", func(t *testing.T) {
 		t.Parallel()
 

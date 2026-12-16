@@ -41,7 +41,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 | Ruby           | `Gemfile`, `*.gemspec`                 | Runs `bundle update`, raising the pessimistic (`~>`) constraints in `Gemfile` past a major when one resolves, and bumps `.ruby-version`                          |
 | Java           | `build.gradle`, `pom.xml`              | Upgrades dependencies through Gradle or Maven, whichever the repository builds with                                                                              |
 | C#             | `*.csproj`, `*.sln`                    | Upgrades NuGet package references                                                                                                                                |
-| Dockerfile     | `Dockerfile`                           | Upgrades base image tags, verifying each against the registry, and re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to      |
+| Dockerfile     | `Dockerfile`                           | Upgrades base image tags on any registry -- see [Base Images on Any Registry](#base-images-on-any-registry) -- verifying each against the registry, re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to, and refreshes the digest of an unchanged tag      |
 | Pipeline/CI    | pipeline YAML                          | Upgrades pinned action refs (`uses: owner/repo@v4`, whose tags are always read from GitHub, wherever the workflow is hosted) and language versions in `.github/workflows/`, `azure-devops/`, `azure-pipelines.yml` and `.azure-pipelines.yml` |
 
 Scans cover everything the repository commits, including hidden directories such as `.github/` and
@@ -81,6 +81,22 @@ Alpine suffix such as `-alpine3.23` that lacks it, the newest `-alpine3.N` that 
 unchanged, a warning names the file and the missing tag, and the `go` directive is not raised past the
 Go that builder ships, since a builder below `go.mod` fails every build run with `GOTOOLCHAIN=local`.
 
+## Base Images on Any Registry
+
+A `FROM` clause is read on the registry it names: Docker Hub when it names none (`golang`,
+`bitnami/redis`, `docker.io/library/busybox`), otherwise its host (`ghcr.io/example/app`,
+`quay.io/brancz/kube-rbac-proxy`, `registry.example.com:5000/team/app`). Docker Hub is read through
+its tag API, every other registry through the OCI Distribution API, anonymously: the repository being
+updated names the host, so your registry credentials are never sent to it, and an image on a registry
+that requires a login is left alone. A `FROM` under an `image_mirrors` prefix is read on the registry
+the prefix mirrors and keeps its prefix, as described in [Pull-Through Caches](#pull-through-caches).
+
+A tag moves by the rule the Terraform image references share: to the newest tag written with the same
+suffix, the same number of version parts and the same prefix, so `1.25.4-alpine` moves only to another
+three-part `-alpine` tag, `v0.15.0` only to another `v` tag, and `bookworm-1.2.3` only to another
+`bookworm-` tag. A tag that is not a version (`latest`, `stable`) is left alone, unless a digest is
+pinned beside it, which is then refreshed (see below).
+
 ## Digest-Pinned Base Images
 
 A `Dockerfile` may pin a base image by both tag and digest:
@@ -91,12 +107,20 @@ FROM python:3.13-slim@sha256:1f2e...
 
 The digest is what Docker actually resolves. Moving the tag alone would produce a diff that reads as an
 upgrade while the build keeps pulling the previous image, so the two halves are always rewritten
-together: the Dockerfile updater takes the digest of the new tag from the same registry listing that
-told it the tag exists, and writes both.
+together: the Dockerfile updater takes the digest of the new tag from Docker Hub's tag listing, or asks
+the registry for the tag's manifest -- the image index of a multi-architecture image, never one
+platform's manifest -- and writes both.
 
-When the registry reports no digest for the tag being moved to, the clause is left exactly as it is.
+When the digest of the tag being moved to cannot be resolved, the clause is left exactly as it is.
 Dropping the digest would silently un-pin an image the repository pinned on purpose, and writing the
 tag without it would pin the old manifest beside a version it is not.
+
+A digest-pinned clause with no newer tag is refreshed instead: when the registry now answers a different
+digest for the unchanged tag, as it does when a tag is rebuilt for a security fix, the pin moves to that
+digest and the tag stays. A pin on one platform's manifest moves to the tag's image index, which pulls
+the same platform's image. The pull request says so (*refreshed the digest of `python:3.13-slim`*), and
+the changelog names both digests. Only a `sha256:` digest is refreshed, and one that cannot be resolved
+is left as it is.
 
 The language updaters (Go, Python, JavaScript, Java, C#, Ruby) also refresh the base image of their own
 runtime in a `Dockerfile`. They do that inside the generated upgrade script, which does not talk to a
@@ -225,6 +249,7 @@ image_mirrors:
 
 The first rule covering the file whose prefix starts the reference is used. Without a rule, a reference
 with no host is read on Docker Hub, where a cache's prefix names nothing, and the pin is left alone.
+The same rules map the `FROM` clauses of a `Dockerfile`.
 
 ## Helm Chart Pins
 
