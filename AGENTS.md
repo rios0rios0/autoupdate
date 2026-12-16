@@ -1109,6 +1109,24 @@ skipped them from the start. In batch mode the `dockerfile` updater runs against
 branch, so those clauses are still upgraded — correctly. Do not "fix" a skipped clause by dropping its
 digest to make the substitution apply.
 
+### apt Package Pins in Dockerfiles
+
+The `dockerfile` updater also moves `apt-get install package=version` pins (`apt_*.go`). Everything is
+resolve-or-skip: `scanAptPins` reads instructions with continuations joined and every body byte mapped
+back to its file offset (`apt_instructions.go`), splits `RUN` bodies with a small quoting-aware
+tokenizer (`apt_shell.go`), and tracks per stage the sources a pin can come from (`apt_sources.go`):
+the `deb` lines the file writes with `echo`/`printf`/`tee`, and the base distribution's archive only
+when `baseDistroOf` reads one release from an official `debian`/`ubuntu` tag. Any source change it
+cannot read marks the rest of the stage unattributable. `attributeAptPin` needs exactly one source
+publishing the current version (or, with a certain base, exactly one publishing the package), and the
+target is the dpkg-newest version (`dpkg_version.go`) present for every target architecture -- the
+source's literal `arch=`, the stage's literal `--platform`, else `amd64` and `arm64`. Indexes are read
+over HTTPS through `aptFetchFunc`, preferring `.xz` (`github.com/ulikunitz/xz`, since Debian serves no
+uncompressed index), and checked against the `InRelease` SHA256 listing. Rewrites are by file offset
+(`applyAptUpgrades`), applied before the base image rewrites; an `ARG` pin rewrites the `ARG` default and
+only when every use of the `ARG` is a pin of one package. A plan that moves base images only keeps the
+branch, title and description it had before (`dockerfilePlan`).
+
 ### Image Pins in Terragrunt Files
 
 Besides module `?ref=` tags, the Terraform updater moves the images a Terragrunt `.hcl` file pins by

@@ -42,6 +42,7 @@ const (
 	SubjectContainerImage    DependencySubject = "container image"
 	SubjectHelmChart         DependencySubject = "Helm chart"
 	SubjectDockerBaseImage   DependencySubject = "Docker base image"
+	SubjectAptPackage        DependencySubject = "apt package"
 	SubjectPipelineRuntime   DependencySubject = "pipeline runtime"
 	SubjectGitHubAction      DependencySubject = "GitHub Action"
 )
@@ -100,6 +101,7 @@ var dependencySubjects = []subjectDefinition{
 	{subject: SubjectContainerImage, plural: "container images", key: keyByImageVariant},
 	{subject: SubjectHelmChart, plural: "Helm charts"},
 	{subject: SubjectDockerBaseImage, plural: "Docker base images", key: keyByImageVariant},
+	{subject: SubjectAptPackage, plural: "apt packages"},
 	{subject: SubjectPipelineRuntime, plural: "pipeline runtimes"},
 	{subject: SubjectGitHubAction, plural: "GitHub Actions"},
 }

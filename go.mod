@@ -13,6 +13,7 @@ require (
 	github.com/sirupsen/logrus v1.10.2
 	github.com/spf13/cobra v1.10.2
 	github.com/stretchr/testify v1.12.1
+	github.com/ulikunitz/xz v0.5.18
 	github.com/zclconf/go-cty v1.20.1
 	go.uber.org/dig v1.19.0
 	golang.org/x/mod v0.44.0
