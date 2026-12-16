@@ -177,8 +177,11 @@ func normalizePythonName(name string) string {
 
 // tagVariant returns what follows the numeric version at the start of an image
 // tag: "-alpine" for "1.22-alpine", "" for "1.22". A tag that does not start
-// with a version is its own variant.
+// with a version is its own variant. A digest written after the tag
+// ("1.22@sha256:...", a refreshed digest) is not part of the variant, so two
+// refreshes of one tag are the same dependency.
 func tagVariant(tag string) string {
+	tag, _, _ = strings.Cut(tag, "@")
 	index := 0
 	if len(tag) > 1 && (tag[0] == 'v' || tag[0] == 'V') && isASCIIDigit(tag[1]) {
 		index = 1

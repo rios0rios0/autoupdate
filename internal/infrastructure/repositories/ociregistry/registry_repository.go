@@ -29,6 +29,12 @@ const (
 	// which a check for a newer one does not need.
 	maxTagPages = 100
 
+	// tagPageSize is how many tags the first page asks for. A registry that does not honour it
+	// answers its own page size, and the next pages follow the registry's `Link` header. Left
+	// to its default, ghcr.io answers 100 tags a page, so an image that also publishes a
+	// signature tag per build reaches maxTagPages before its newest releases.
+	tagPageSize = "1000"
+
 	// maxResponseBytes bounds how much of one response is read.
 	maxResponseBytes = 8 << 20
 
@@ -120,6 +126,7 @@ func (r *RegistryRepository) ListTags(ctx context.Context, registry, repository 
 	host := APIHost(registry)
 	base := &url.URL{Scheme: httpsScheme, Host: host, Path: "/"}
 	page := base.JoinPath("v2", repository, "tags", "list")
+	page.RawQuery = url.Values{"n": {tagPageSize}}.Encode()
 	session := &registrySession{repository: r, host: host, scope: "repository:" + repository + ":pull"}
 
 	var tags []string

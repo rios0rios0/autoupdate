@@ -12,6 +12,7 @@ import (
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
 	"github.com/rios0rios0/autoupdate/internal/domain/repositories"
+	"github.com/rios0rios0/autoupdate/internal/infrastructure/repositories/ociregistry"
 	"github.com/rios0rios0/autoupdate/internal/support"
 	langDockerfile "github.com/rios0rios0/langforge/pkg/infrastructure/languages/dockerfile"
 )
@@ -21,6 +22,9 @@ const (
 	maxDetailedUpgrades = 5
 	branchSingleFmt     = "chore/upgrade-%s-%s"
 	branchBatchFmt      = "chore/upgrade-%d-docker-images"
+	branchRefreshFmt    = "chore/refresh-%s-%s-%s"
+	// shortDigestLength is how many hex digits of a digest name it in a branch or a changelog.
+	shortDigestLength = 12
 )
 
 // fromPattern matches Docker FROM clauses with pinned version tags.
@@ -31,14 +35,18 @@ const (
 // resolves: a clause reading "python:3.13-slim@sha256:..." pulls the manifest
 // the digest names, whatever the tag beside it says. Matching it is what lets
 // the rewrite move both halves together.
+//
+// A registry host may carry a port ("registry.example.com:5000/team/app:1.0"), and the tag
+// must end the reference, so the port is never read as the tag.
 var fromPattern = regexp.MustCompile(
 	`(?m)^FROM\s+` +
 		`(?:--platform=[^\s]+\s+)?` +
-		`([a-zA-Z0-9][a-zA-Z0-9._/-]*)` +
+		`((?:[a-zA-Z0-9][a-zA-Z0-9.-]*:[0-9]+/)?[a-zA-Z0-9][a-zA-Z0-9._/-]*)` +
 		`:` +
 		`([a-zA-Z0-9][a-zA-Z0-9._-]*)` +
 		`(?:@([a-zA-Z0-9]+:[a-fA-F0-9]{32,}))?` +
-		`(?:\s+[Aa][Ss]\s+\S+)?`,
+		`(?:[ \t\r]|$)` +
+		`(?:[ \t]*[Aa][Ss]\s+\S+)?`,
 )
 
 // imageRef holds a parsed FROM clause with its file context.
@@ -61,13 +69,24 @@ type upgradeTask struct {
 }
 
 // UpdaterRepository implements repositories.UpdaterRepository for Dockerfile base images.
-type UpdaterRepository struct{}
+type UpdaterRepository struct {
+	// images is asked which tags, and which digests, a registry other than Docker Hub holds
+	// for a FROM clause, and the digest of a Docker Hub tag its listing does not report. Nil
+	// means no such registry can be asked, and those clauses are left as they are.
+	images repositories.ImageManifestRepository
+}
 
 var _ repositories.PathScoper = (*UpdaterRepository)(nil)
 
-// NewUpdaterRepository creates a new Dockerfile updater.
+// NewUpdaterRepository creates a new Dockerfile updater. The registries a Dockerfile names are
+// asked anonymously.
 func NewUpdaterRepository() repositories.UpdaterRepository {
-	return &UpdaterRepository{}
+	return NewUpdaterRepositoryWithDeps(ociregistry.NewAnonymousRegistryRepository())
+}
+
+// NewUpdaterRepositoryWithDeps creates a Dockerfile updater reading registries through images.
+func NewUpdaterRepositoryWithDeps(images repositories.ImageManifestRepository) repositories.UpdaterRepository {
+	return &UpdaterRepository{images: images}
 }
 
 func (u *UpdaterRepository) Name() string { return updaterName }
@@ -105,7 +124,7 @@ func (u *UpdaterRepository) CreateUpdatePRs(
 		return []entities.PullRequest{}, nil
 	}
 
-	plan := determinePlan(ctx, files, opts.AllowMajorUpdates)
+	plan := determinePlan(ctx, files, u.images, opts, repo)
 	if plan.empty() {
 		logger.Infof("[dockerfile] %s/%s: all Dockerfile base images and apt pins up to date",
 			repo.Organization, repo.Name)
@@ -141,7 +160,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
 
-	plan := determinePlan(ctx, files, opts.AllowMajorUpdates)
+	plan := determinePlan(ctx, files, u.images, opts, repo)
 	if plan.empty() {
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
@@ -252,11 +271,19 @@ func isDockerfilePath(path string) bool {
 // "registry.example.com:5000/image") have a first path segment containing a dot
 // or colon, which official Docker Hub images never have.
 func isDockerHubImage(imageName string) bool {
-	if !strings.Contains(imageName, "/") {
-		return true // official image like "golang", "python"
+	registry, _ := splitRegistry(imageName)
+	return registry == "" || registry == dockerHubRegistry || registry == dockerHubIndex
+}
+
+// splitRegistry splits an image name into the registry host it names, "" when it names none,
+// and the repository path on that registry. The first segment is a host when it holds a dot
+// or a colon, or is `localhost`, as Docker reads it.
+func splitRegistry(imageName string) (string, string) {
+	first, rest, found := strings.Cut(imageName, "/")
+	if !found || (!strings.ContainsAny(first, ".:") && first != "localhost") {
+		return "", imageName
 	}
-	firstSegment, _, _ := strings.Cut(imageName, "/")
-	return !strings.ContainsAny(firstSegment, ".:")
+	return strings.ToLower(first), rest
 }
 
 // scanDockerfile parses FROM clauses in a Dockerfile and returns image references.
@@ -277,26 +304,18 @@ func scanDockerfile(content, filePath string) []imageRef {
 			continue
 		}
 
-		// Skip non-Docker Hub registry images (e.g., ghcr.io/org/image, quay.io/image)
-		if !isDockerHubImage(imageName) {
+		// A tag that is not a version can still move its digest, but nothing else.
+		pinned, versioned := parseVersionTag(tag)
+		if !versioned && !strings.HasPrefix(digest, sha256Prefix) {
 			continue
 		}
 
-		// Skip non-version tags
-		if tag == "latest" || tag == "edge" || tag == "stable" {
-			continue
-		}
-
-		version, suffix, precision, ok := parseTag(tag)
-		if !ok {
-			continue
-		}
-
-		// Parse namespace/image
+		// Parse registry/namespace/image
+		registry, repositoryPath := splitRegistry(imageName)
 		namespace := ""
-		image := imageName
-		if strings.Contains(imageName, "/") {
-			parts := strings.SplitN(imageName, "/", 2) //nolint:mnd // split into namespace/image
+		image := repositoryPath
+		if strings.Contains(repositoryPath, "/") {
+			parts := strings.SplitN(repositoryPath, "/", 2) //nolint:mnd // split into namespace/image
 			namespace = parts[0]
 			image = parts[1]
 		}
@@ -312,12 +331,14 @@ func scanDockerfile(content, filePath string) []imageRef {
 				Line:       lineNum,
 			},
 			parsed: &parsedImageRef{
+				Registry:  registry,
 				Namespace: namespace,
 				Image:     image,
 				Tag:       tag,
-				Version:   version,
-				Suffix:    suffix,
-				Precision: precision,
+				Prefix:    pinned.Prefix,
+				Version:   pinned.Version,
+				Suffix:    pinned.Suffix,
+				Precision: pinned.Precision,
 				Digest:    digest,
 			},
 			fileContent: content,
@@ -333,44 +354,13 @@ func scanDockerfile(content, filePath string) []imageRef {
 // It defaults to fetchTags and can be overridden in tests.
 var fetchTagsFunc = fetchTags //nolint:gochecknoglobals // test override for DI
 
+// determineUpgrades plans the upgrades of allRefs with no registry other than Docker Hub's tag
+// API and no image_mirrors rules.
 func determineUpgrades(
 	ctx context.Context, allRefs []imageRef, allowMajorUpdates bool,
 ) []upgradeTask {
-	// Cache tags per image to avoid redundant API calls
-	tagCache := make(map[string]*tagIndex)
-	var upgrades []upgradeTask
-
-	for _, ref := range allRefs {
-		cacheKey := ref.parsed.FullName()
-		tags, cached := tagCache[cacheKey]
-		if !cached {
-			fetched, err := fetchTagsFunc(ctx, ref.parsed)
-			if err != nil {
-				logger.Warnf("[dockerfile] Failed to fetch tags for %s: %v", cacheKey, err)
-				tagCache[cacheKey] = nil
-				continue
-			}
-			tags = newTagIndex(fetched)
-			tagCache[cacheKey] = tags
-		}
-
-		if tags == nil {
-			continue
-		}
-
-		bestTag := findBestUpgrade(ref.parsed, tags.names, allowMajorUpdates)
-		if bestTag == "" || bestTag == ref.parsed.Tag {
-			continue
-		}
-
-		task, ok := newUpgradeTask(ref, bestTag, tags)
-		if !ok {
-			continue
-		}
-		upgrades = append(upgrades, task)
-	}
-
-	return upgrades
+	opts := entities.UpdateOptions{AllowMajorUpdates: allowMajorUpdates}
+	return newImagePlanner(nil, opts, entities.Repository{}).determine(ctx, allRefs)
 }
 
 // tagIndex holds one image's published tags: the names the upgrade search runs
@@ -398,33 +388,35 @@ func newTagIndex(tags []registryTag) *tagIndex {
 	return index
 }
 
-// newUpgradeTask pairs a reference with the tag it moves to, resolving the
-// digest to write beside it when the clause pins one.
-//
-// A digest-pinned clause the registry reports no digest for is left alone
-// rather than upgraded. The two alternatives are both worse: writing the tag on
-// its own leaves the previous manifest pinned next to a version it is not --
-// a pull request that reads as an upgrade and changes nothing that gets built --
-// and dropping the digest silently un-pins a base image the repository pinned
-// on purpose.
-func newUpgradeTask(ref imageRef, newTag string, tags *tagIndex) (upgradeTask, bool) {
-	task := upgradeTask{dep: ref.dep, newTag: newTag, parsed: ref.parsed}
-	if ref.parsed.Digest == "" {
-		return task, true
-	}
+// refreshesDigest reports whether the task keeps its tag and moves only the digest: the
+// registry now answers a different digest for the tag than the one the clause pins.
+func (t upgradeTask) refreshesDigest() bool {
+	return t.newTag == t.dep.CurrentVer
+}
 
-	digest, found := tags.digests[newTag]
-	if !found {
-		logger.Warnf(
-			"[dockerfile] %s: the registry reports no digest for %s:%s; "+
-				"leaving the digest-pinned base image unchanged",
-			ref.dep.FilePath, ref.parsed.FullName(), newTag,
-		)
-		return upgradeTask{}, false
+// shortDigest names a digest by its algorithm and first hex digits.
+func shortDigest(digest string) string {
+	algorithm, hexDigits, found := strings.Cut(digest, ":")
+	if !found || len(hexDigits) <= shortDigestLength {
+		return digest
 	}
+	return algorithm + ":" + hexDigits[:shortDigestLength]
+}
 
-	task.newDigest = digest
-	return task, true
+// branchImageName is the last segment of an image's name, which a branch name carries: a name
+// under a mirror prefix or a nested path would otherwise put its whole path in the branch.
+func branchImageName(parsed *parsedImageRef) string {
+	return parsed.Image[strings.LastIndex(parsed.Image, "/")+1:]
+}
+
+// allRefreshDigests reports whether every task only moves a digest.
+func allRefreshDigests(tasks []upgradeTask) bool {
+	for _, t := range tasks {
+		if !t.refreshesDigest() {
+			return false
+		}
+	}
+	return true
 }
 
 // currentRef is the reference as the Dockerfile spells it today.
@@ -588,13 +580,23 @@ func createPlanPR(
 // --- PR text generation ---
 
 func generateBranchName(tasks []upgradeTask) string {
+	if len(tasks) == 1 && tasks[0].refreshesDigest() {
+		_, hexDigits, _ := strings.Cut(shortDigest(tasks[0].newDigest), ":")
+		return fmt.Sprintf(branchRefreshFmt, branchImageName(tasks[0].parsed), tasks[0].newTag, hexDigits)
+	}
 	if len(tasks) == 1 {
-		return fmt.Sprintf(branchSingleFmt, tasks[0].parsed.Image, tasks[0].newTag)
+		return fmt.Sprintf(branchSingleFmt, branchImageName(tasks[0].parsed), tasks[0].newTag)
 	}
 	return fmt.Sprintf(branchBatchFmt, len(tasks))
 }
 
 func generateCommitMessage(tasks []upgradeTask) string {
+	if len(tasks) == 1 && tasks[0].refreshesDigest() {
+		return fmt.Sprintf("chore(deps): refreshed the digest of `%s:%s`", tasks[0].parsed.FullName(), tasks[0].newTag)
+	}
+	if allRefreshDigests(tasks) {
+		return fmt.Sprintf("chore(deps): refreshed the digests of %d Docker base images", len(tasks))
+	}
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): upgraded `%s` from `%s` to `%s`",
@@ -605,6 +607,12 @@ func generateCommitMessage(tasks []upgradeTask) string {
 }
 
 func generatePRTitle(tasks []upgradeTask) string {
+	if len(tasks) == 1 && tasks[0].refreshesDigest() {
+		return fmt.Sprintf("chore(deps): refreshed the digest of `%s:%s`", tasks[0].parsed.FullName(), tasks[0].newTag)
+	}
+	if allRefreshDigests(tasks) {
+		return fmt.Sprintf("chore(deps): refreshed the digests of %d Docker base images", len(tasks))
+	}
 	if len(tasks) == 1 {
 		return fmt.Sprintf(
 			"chore(deps): updated `%s` to `%s`",
@@ -623,8 +631,12 @@ func generatePRDescription(tasks []upgradeTask) string {
 		sb.WriteString("| Image | Current Tag | New Tag | File |\n")
 		sb.WriteString("|-------|-------------|---------|------|\n")
 		for _, t := range tasks {
+			newTag := t.newTag
+			if t.refreshesDigest() {
+				newTag += " (new digest)"
+			}
 			fmt.Fprintf(&sb, "| %s | %s | %s | %s |\n",
-				t.parsed.FullName(), t.dep.CurrentVer, t.newTag, t.dep.FilePath)
+				t.parsed.FullName(), t.dep.CurrentVer, newTag, t.dep.FilePath)
 		}
 	} else {
 		fmt.Fprintf(&sb, "This PR upgrades **%d** Docker base images.\n", len(tasks))
@@ -634,6 +646,12 @@ func generatePRDescription(tasks []upgradeTask) string {
 		sb.WriteString(
 			"\nBase images pinned by digest keep their pin: the digest was re-resolved " +
 				"from the registry, so it names the new tag rather than the previous image.\n",
+		)
+	}
+	if anyDigestRefreshed(tasks) {
+		sb.WriteString(
+			"\nA base image marked *(new digest)* keeps its tag: the registry now answers a " +
+				"different digest for it, and the pin moves to that digest.\n",
 		)
 	}
 
@@ -648,6 +666,16 @@ func generatePRDescription(tasks []upgradeTask) string {
 func anyDigestPinned(tasks []upgradeTask) bool {
 	for _, t := range tasks {
 		if t.newDigest != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// anyDigestRefreshed reports whether any task keeps its tag and moves only its digest.
+func anyDigestRefreshed(tasks []upgradeTask) bool {
+	for _, t := range tasks {
+		if t.refreshesDigest() {
 			return true
 		}
 	}
@@ -669,14 +697,14 @@ func appendChangelogEntry(
 		ctx, provider, repo, changelogEntries(upgrades), fileChanges)
 }
 
-// changelogEntries renders one Keep a Changelog bullet per upgrade.
+// changelogEntries renders one Keep a Changelog bullet per upgrade, worded exactly as the
+// local changelog writer words the same dependency change, so a digest refresh reads the same
+// whichever path records it.
 func changelogEntries(upgrades []upgradeTask) []string {
-	entries := make([]string, 0, len(upgrades))
-	for _, up := range upgrades {
-		entries = append(entries, fmt.Sprintf(
-			"- changed the Docker base image `%s` from `%s` to `%s`",
-			up.parsed.FullName(), up.dep.CurrentVer, up.newTag,
-		))
+	changes := dependencyChanges(upgrades)
+	entries := make([]string, 0, len(changes))
+	for _, change := range changes {
+		entries = append(entries, "- "+entities.DependencySentence([]entities.DependencyChange{change}))
 	}
 	return entries
 }
@@ -684,15 +712,21 @@ func changelogEntries(upgrades []upgradeTask) []string {
 // dependencyChanges states every upgrade as a dependency change for the
 // changelog writer, which names them several to a line and merges an image the
 // pending section already mentions. A digest re-resolved alongside the tag is
-// part of the same upgrade and is not stated separately.
+// part of the same upgrade and is not stated separately; a refresh, which keeps
+// the tag, names the tag with each short digest (`1.2.3@sha256:<12 hex>`).
 func dependencyChanges(upgrades []upgradeTask) []entities.DependencyChange {
 	changes := make([]entities.DependencyChange, 0, len(upgrades))
 	for _, up := range upgrades {
+		from, to := up.dep.CurrentVer, up.newTag
+		if up.refreshesDigest() {
+			from = withDigest(from, shortDigest(up.parsed.Digest))
+			to = withDigest(to, shortDigest(up.newDigest))
+		}
 		changes = append(changes, entities.DependencyChange{
 			Subject: entities.SubjectDockerBaseImage,
 			Name:    up.parsed.FullName(),
-			From:    up.dep.CurrentVer,
-			To:      up.newTag,
+			From:    from,
+			To:      to,
 		})
 	}
 	return changes
