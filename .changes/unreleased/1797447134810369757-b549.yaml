@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added following Helm chart version chains through every module call up to the root modules and into the Terragrunt `inputs` that set a root module''s variable, moving every place of a chain together, a default every caller overrides included, leaving only the branch a call or input sets from an expression, and naming the chart once in the changelog and the pull request title'
-time: '2026-12-16T18:52:14.810249156Z'

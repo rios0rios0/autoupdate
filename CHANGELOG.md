@@ -22,6 +22,34 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-16
+
+### Added
+
+- added apt package pins to the Dockerfile updater: `apt-get install package=version` arguments and the `ARG` defaults they read move to the newest version their declared apt source, or the base distribution archive of an official `debian` or `ubuntu` image, publishes for every target architecture (`amd64` and `arm64` unless the Dockerfile names others), read from the source's package index over HTTPS; a pin whose source cannot be told is logged and left alone, and `autoupdate:hold` and `autoupdate:hold-major` apply
+- added base image upgrades for `FROM` clauses on any OCI registry (ghcr.io, quay.io, a private host), read anonymously and mapped through `image_mirrors` prefixes, a word prefix such as `bookworm-1.2.3` kept when the tag moves, and the refresh of the `@sha256:` digest of an unchanged tag when the registry now serves another image under it
+- added following a Helm chart version through Terragrunt `dependency` outputs: an input read from `dependency.<name>.outputs.<output>` is followed through the dependency's `config_path` to the `output` block of its root module and the variable it gives, whose default and Terragrunt inputs move with the chart, and an output the updater cannot follow is listed under **Not applied**
+- added following Helm chart version chains through every module call up to the root modules and into the Terragrunt `inputs` that set a root module's variable, moving every place of a chain together, a default every caller overrides included, leaving only the branch a call or input sets from an expression, and naming the chart once in the changelog and the pull request title
+- added moving the module tests with a chart version: when a pin moves in a module's `.tf` file, every quoted literal identical to the old version in the `*.tftest.hcl` and `*.tfmock.hcl` files under the `tests` directory of that module and of the module whose `helm_release` reads it moves to the new one, so the tests keep passing; a literal another pin of the module also holds, and does not move to the same version, is left and logged
+- added the `autoupdate:image <name>` comment marker, which lets the Terraform updater move an image tag written apart from its image (a chart value, a `set` block, a variable default) on the registry the marker names, with a digest written beside the tag moving only together with it
+- added the `id-token: write` and `attestations: write` grants to the CI/CD workflow, so the shared Go binary pipeline can attest the build provenance of each release's archives with GitHub artifact attestations (verifiable with `gh attestation verify <archive> --repo rios0rios0/autoupdate --signer-workflow rios0rios0/pipelines/.github/workflows/go-binary.yaml`) once the pipeline supports it; until then the grants are unused
+- added third-party container image references to the Terraform updater: any whole image reference with a version tag in a `.tf` or `.hcl` file (a variable default, a local, a Terragrunt input, a `set` or `env` value) now moves to the newest tag of the same suffix and precision that its registry confirms, read anonymously over the OCI Distribution API, with an `@sha256:` digest re-pinned to the new tag's multi-architecture index digest (or the pin left alone when it cannot be resolved), and with the new operator-only `image_mirrors` setting mapping a pull-through cache's path prefix to the registry it mirrors
+
+### Changed
+
+- changed the Go modules `github.com/rios0rios0/cliforge` from `v0.5.5` to `v0.5.6`, `github.com/rios0rios0/langforge` from `v1.1.15` to `v1.1.16` and `github.com/rios0rios0/testkit` from `v0.3.10` to `v0.3.11`
+- changed the SHA-256 helper of `install.sh` to print nothing for an unknown hash tool, so the checksum check fails instead of depending on how the tool was chosen, and to name the file it hashes
+
+### Fixed
+
+- fixed `autoupdate` exiting 0 when it failed: `autoupdate run` still processes every repository after one fails, then lists each failed repository (or the organization or provider it could not reach) with its error and exits non-zero, and `autoupdate [path]`, a configuration that cannot be loaded and `autoupdate self-update` exit non-zero when they fail
+- fixed `install.sh` failing with HTTP 403 when many installs shared one address, such as the jobs of a CI runner pool: it now finds the latest release on github.com instead of the GitHub REST API, whose anonymous limit is 60 requests an hour per address
+- fixed the failure list at the end of `autoupdate run` leaving out that restoring the clone failed after an updater failed, which is why the repository's remaining updaters were skipped and its pull request was not opened
+
+### Security
+
+- changed `install.sh` to install the downloaded archive only when its SHA-256 matches the `checksums.txt` published with the release, failing when it does not match, the release publishes no checksums, or no SHA-256 tool is available
+
 ## [1.8.2] - 2026-12-15
 
 ### Changed

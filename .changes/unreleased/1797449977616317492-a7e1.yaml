@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added base image upgrades for `FROM` clauses on any OCI registry (ghcr.io, quay.io, a private host), read anonymously and mapped through `image_mirrors` prefixes, a word prefix such as `bookworm-1.2.3` kept when the tag moves, and the refresh of the `@sha256:` digest of an unchanged tag when the registry now serves another image under it'
-time: '2026-12-16T19:39:37.61623405Z'
