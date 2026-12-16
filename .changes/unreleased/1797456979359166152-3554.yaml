@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed the Dockerfile updater rewriting the wrong text when the reference it moves also ends a longer reference or appears in a comment before its clause: a reference is now rewritten only where it starts and ends the image of a `FROM` line, so `cache.ghcr.io/example/app:1.2.3` or `# built on ghcr.io/example/app:1.2.3` is no longer moved in place of `FROM ghcr.io/example/app:1.2.3`'
+time: '2026-12-16T21:36:19.357997551Z'

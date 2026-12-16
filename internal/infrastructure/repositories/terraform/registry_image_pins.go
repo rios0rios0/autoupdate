@@ -142,26 +142,39 @@ func parseImageReference(literal string) (imageReference, bool) {
 	}
 	ref.name = rest
 
-	segments := strings.Split(rest, "/")
+	host, repoPath, ok := splitImageName(rest)
+	if !ok {
+		return imageReference{}, false
+	}
+	ref.host, ref.path = host, repoPath
+	return ref, true
+}
+
+// splitImageName splits an image name, without its tag or digest, into the registry host it
+// names ("" when none) and its repository path, and reports whether it names an image at all:
+// every segment must be one a registry can name, and a name without a host whose one segment
+// holds a dot -- a service address -- or whose last segment has no letter -- a time -- does not.
+func splitImageName(name string) (string, string, bool) {
+	host := ""
+	segments := strings.Split(name, "/")
 	if len(segments) > 1 && isRegistryHost(segments[0]) {
 		if !referenceHostPattern.MatchString(segments[0]) {
-			return imageReference{}, false
+			return "", "", false
 		}
-		ref.host = segments[0]
+		host = segments[0]
 		segments = segments[1:]
 	}
 	for _, segment := range segments {
 		if !pathComponentPattern.MatchString(segment) {
-			return imageReference{}, false
+			return "", "", false
 		}
 	}
-	ref.path = strings.Join(segments, "/")
 
 	last := segments[len(segments)-1]
-	if !letterPattern.MatchString(last) || (ref.host == "" && len(segments) == 1 && strings.Contains(last, ".")) {
-		return imageReference{}, false
+	if !letterPattern.MatchString(last) || (host == "" && len(segments) == 1 && strings.Contains(last, ".")) {
+		return "", "", false
 	}
-	return ref, true
+	return host, strings.Join(segments, "/"), true
 }
 
 // isRegistryHost reports whether the first segment of a reference names a registry: the

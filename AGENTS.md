@@ -1098,7 +1098,9 @@ rewrites `image:tag@digest` as one unit through `upgradeTask.currentRef`/`newRef
 goes through `replaceRef`, which requires the match to end the reference: a plain `python:3.13-slim`
 also occurs inside `python:3.13-slim@sha256:...`, so a substring replace would rewrite the
 digest-pinned clause it was told to leave alone (and `python:3.1` inside `python:3.13` is the same trap
-one tag narrower). When the digest of the tag being moved to cannot be resolved, the clause is left
+one tag narrower). The match must also start the reference, on a line `fromPattern` reads
+(`startsClauseImage`), so `ghcr.io/example/app:1.2.3` is never taken inside
+`cache.ghcr.io/example/app:1.2.3`, nor from a comment that names it above its clause. When the digest of the tag being moved to cannot be resolved, the clause is left
 exactly as it is — writing the tag alone pins the previous manifest beside a version it is not, and
 dropping the digest silently un-pins an image the repository pinned on purpose.
 
