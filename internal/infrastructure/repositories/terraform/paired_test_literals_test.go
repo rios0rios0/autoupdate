@@ -128,6 +128,34 @@ func TestApplyUpdatesMovesPairedTestLiterals(t *testing.T) {
 		assert.Equal(t, moved, readRepositoryFile(t, repoDir, "modules/app/tests/smoke.tftest.hcl"))
 	})
 
+	t.Run("should move each literal once when one chart moves to the version another moves from", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		releases := literalRelease("example-chart", "1.3.0") + literalRelease("other-chart", "1.4.0")
+		test := "assert {\n  condition = helm_release.a.version == \"1.3.0\" && helm_release.b.version == \"1.4.0\"\n}\n"
+		repoDir := writeRepository(t, map[string]string{
+			"modules/app/main.tf":                releases,
+			"modules/app/tests/smoke.tftest.hcl": test,
+		})
+		index := publishing(map[string][]entities.ChartVersion{
+			"example-chart": versions("1.3.0", "1.4.0"),
+			"other-chart":   versions("1.4.0", "1.5.0"),
+		})
+		updater := terraform.NewUpdaterRepositoryWithChartsForTest(index)
+
+		// when
+		_, err := updater.ApplyUpdates(t.Context(), repoDir, noModuleSources(), consumerRepo(), withMajors(true))
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(
+			t,
+			"assert {\n  condition = helm_release.a.version == \"1.4.0\" && helm_release.b.version == \"1.5.0\"\n}\n",
+			readRepositoryFile(t, repoDir, "modules/app/tests/smoke.tftest.hcl"),
+		)
+	})
+
 	t.Run(
 		"should move the literal when every pin of the module holding it moves to the same version",
 		func(t *testing.T) {

@@ -306,7 +306,9 @@ When a chart version moves in a module's `.tf` file, the module's tests move wit
 tests of the module whose `helm_release` reads that version: in every `*.tftest.hcl` and `*.tfmock.hcl`
 file under the `tests` directory beside either file, at any depth, each quoted literal identical to the
 old version becomes the new one. Nothing else in a test changes: `"v1.4.0"`,
-`"1.4.0-rc.1"`, a comment or an error message that mentions the version stay as they are.
+`"1.4.0-rc.1"` and a version written inside a longer string, such as an error message, stay as they
+are. A quoted `"1.4.0"` is moved wherever it is, a comment included. Each file is rewritten in one pass,
+so a version one chart moves to is never moved again by another chart moving from it.
 
 ```hcl
 # modules/app/tests/smoke.tftest.hcl

@@ -2,6 +2,7 @@ package terraform
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -159,26 +160,62 @@ func pairTestLiterals(
 	if len(kept) == 0 {
 		return
 	}
-	paths := tests.list()
-	for _, edit := range kept {
+	moves := testFileMoves(kept, tests.list())
+	for _, testPath := range slices.Sorted(maps.Keys(moves)) {
+		content, ok := contents[testPath]
+		if !ok {
+			if content, ok = tests.read(testPath); !ok {
+				continue
+			}
+		}
+		// One pass per file, so a literal one edit writes is never read again by another.
+		replaced := strings.NewReplacer(moves[testPath]...).Replace(content)
+		if replaced != content {
+			logger.Debugf("[terraform] %s: moved the versions of the module's pins", testPath)
+			contents[testPath] = replaced
+		}
+	}
+}
+
+// testFileMoves pairs each test file under the tests directory of an edit's module with the
+// quoted old and new versions to replace in it, as [strings.NewReplacer] takes them. An old
+// version two edits move to different versions in the same file is left there, and logged.
+func testFileMoves(edits []appliedEdit, paths []string) map[string][]string {
+	targets := make(map[string]map[string]string)
+	conflicting := make(map[string]map[string]bool)
+	for _, edit := range edits {
 		prefix := path.Join(path.Dir(edit.file), "tests") + "/"
 		for _, testPath := range paths {
 			if !strings.HasPrefix(testPath, prefix) {
 				continue
 			}
-			content, ok := contents[testPath]
-			if !ok {
-				if content, ok = tests.read(testPath); !ok {
-					continue
-				}
+			if targets[testPath] == nil {
+				targets[testPath] = make(map[string]string)
+				conflicting[testPath] = make(map[string]bool)
 			}
-			replaced := strings.ReplaceAll(content, strconv.Quote(edit.old), strconv.Quote(edit.new))
-			if replaced != content {
-				logger.Debugf("[terraform] %s: moved %q to %q with %s", testPath, edit.old, edit.new, edit.file)
-				contents[testPath] = replaced
+			if current, seen := targets[testPath][edit.old]; seen && current != edit.new {
+				logger.Infof(
+					"[terraform] %s: leaving %q: it moves to both %q and %q",
+					testPath,
+					edit.old,
+					current,
+					edit.new,
+				)
+				conflicting[testPath][edit.old] = true
+			}
+			targets[testPath][edit.old] = edit.new
+		}
+	}
+
+	moves := make(map[string][]string, len(targets))
+	for testPath, versions := range targets {
+		for _, old := range slices.Sorted(maps.Keys(versions)) {
+			if !conflicting[testPath][old] {
+				moves[testPath] = append(moves[testPath], strconv.Quote(old), strconv.Quote(versions[old]))
 			}
 		}
 	}
+	return moves
 }
 
 // pairableEdits drops the edits whose old version another pin of the same module holds
