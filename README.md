@@ -281,9 +281,26 @@ inputs = merge(
 )
 ```
 
+```hcl
+# environments/api/terragrunt.hcl: the version is the base stack's, followed to where it is set
+dependency "base" {
+  config_path = "${get_path_to_repo_root()}//environments/base"
+}
+
+inputs = {
+  chart_version = dependency.base.outputs.charts.app_version # left as it is
+}
+
+# stacks/base/outputs.tf, the source of environments/base
+output "charts" {
+  value = { app_version = var.app_chart_version } # var.app_chart_version's chain moves
+}
+```
+
 - **Sources.** A path from the repository's root (`get_repo_root()`, `get_path_to_repo_root()`), from
   the configuration Terragrunt runs (`get_terragrunt_dir()`, and `basename` or `dirname` of it), or
-  relative to that configuration (`../../stacks//web`). Terragrunt's `//` is read as a plain separator.
+  relative to that configuration (`../../stacks//web`). Terragrunt's `//` is read as a plain separator,
+  and `path_relative_to_include()` in an included file is the path from that file to the configuration.
   A segment computed from a local stands for any one directory. Such a configuration is used only when
   every directory it matches that declares the variable feeds it into the same chart, as the cloud
   variants of one stack do; otherwise it is listed under **Not applied** as ambiguous and its inputs are
@@ -295,7 +312,15 @@ inputs = merge(
 - **The default.** A root module's literal default moves with the inputs. When every configuration
   naming the module sets the variable, the default deploys nothing; when none does, the default is what
   deploys.
-- Anything else -- an input from `dependency.*` outputs, a function, a conditional -- is left as it
+- **Dependency outputs.** An input read from `dependency.<name>.outputs.<output>`, then any keys of the
+  objects it gives, is followed through the dependency's `config_path` to that configuration's root
+  module, to the `output` block, and to the variable its value names (directly or through a local of the
+  module); that variable's own chain moves -- its default and the Terragrunt inputs that set it -- and the
+  input reading the output stays as it is. The output's value must be the variable or an object holding
+  it at those keys; a template, a function, or a `config_path` with a computed segment ends that branch.
+  A source with a computed segment follows every root module it matches that declares the output, under
+  the rule above.
+- Anything else -- a function, a conditional, a dependency output that cannot be followed -- is left as it
   is and listed under **Not applied**, naming the input's file and line, and the rest of the chain still
   moves. Inputs the updater cannot read at all, such as `read_terragrunt_config(...)` or an opaque
   `merge` argument, are logged at debug level.
@@ -354,8 +379,8 @@ These are left alone, and never looked up:
 - a version set from outside the repository's `.tf` and Terragrunt files: a variable without a default
   that no call or Terragrunt input sets, one declared in another module, a value from a `.tfvars` file,
   or a Terragrunt input the updater cannot read (see [Terragrunt Inputs](#terragrunt-inputs));
-- a version that reaches a release only through another stack's outputs, such as a Terragrunt
-  `dependency` block;
+- a version that reaches a release through another stack's outputs in a way the updater cannot follow
+  (see [Terragrunt Inputs](#terragrunt-inputs)), or through `terraform_remote_state`;
 - the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
   directory passes, which shows or checks the module rather than deploying it;
 - the image tags a release sets beside the chart, in `values` or `set`.
