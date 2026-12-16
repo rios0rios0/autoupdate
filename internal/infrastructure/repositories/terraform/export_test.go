@@ -159,7 +159,7 @@ func GeneratePRDescription(tasks []upgradeTask) string {
 
 // ApplyUpgrades is exported for testing.
 func ApplyUpgrades(tasks []upgradeTask) []entities.FileChange {
-	return applyUpgrades(tasks)
+	return applyUpgrades(tasks, nil, nil)
 }
 
 // AppendChangelogEntry is exported for testing.
@@ -226,7 +226,14 @@ func CreateUpgradePR(
 	opts entities.UpdateOptions,
 	upgrades []UpgradeTask,
 ) ([]entities.PullRequest, error) {
-	return u.createUpgradePR(ctx, provider, repo, opts, upgradePlan{upgrades: upgrades, held: nil, heldCharts: nil})
+	return u.createUpgradePR(
+		ctx,
+		provider,
+		repo,
+		opts,
+		upgradePlan{upgrades: upgrades, held: nil, heldCharts: nil},
+		nil,
+	)
 }
 
 // ResolveTagsForSource is exported for testing.
@@ -308,6 +315,7 @@ func NewChartUpgradeTask(dep entities.Dependency, newVersion, fromAppVersion, to
 		offset:     0,
 		hold:       holdNone,
 		blocked:    "",
+		releases:   nil,
 	}
 	return upgradeTask{
 		dep:         dep,

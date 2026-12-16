@@ -106,6 +106,8 @@ type chartPin struct {
 	// blocked says why a release's chain cannot be moved, naming the module call in its way.
 	// A pin carrying it names no version: it only reports the chain.
 	blocked string
+	// releases are the files of the releases that read the version, each once.
+	releases []string
 }
 
 // sourceFile is a file of the repository and what it holds.
@@ -701,6 +703,7 @@ func (s *chartPinSet) add(release chartRelease, chain chartChain) {
 				offset:     site.literal.start,
 				hold:       chain.hold,
 				blocked:    "",
+				releases:   []string{release.file.path},
 			},
 			conflict: false,
 		}
@@ -733,6 +736,7 @@ func (s *chartPinSet) report(release chartRelease, hold pinHold, blocked string)
 		offset:     0,
 		hold:       hold,
 		blocked:    blocked,
+		releases:   []string{release.file.path},
 	}})
 }
 
@@ -742,6 +746,11 @@ func (d *chartPinDraft) merge(other *chartPinDraft) {
 		d.conflict = true
 	}
 	d.pin.hold = max(d.pin.hold, other.pin.hold)
+	for _, release := range other.pin.releases {
+		if !slices.Contains(d.pin.releases, release) {
+			d.pin.releases = append(d.pin.releases, release)
+		}
+	}
 }
 
 // dependencies states the versions written in the files scope includes as dependencies the

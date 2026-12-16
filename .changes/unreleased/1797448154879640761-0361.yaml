@@ -1,0 +1,3 @@
+kind: 'Added'
+body: 'added moving the module tests with a chart version: when a pin moves in a module''s `.tf` file, every quoted literal identical to the old version in the `*.tftest.hcl` and `*.tfmock.hcl` files under the `tests` directory of that module and of the module whose `helm_release` reads it moves to the new one, so the tests keep passing; a literal another pin of the module also holds, and does not move to the same version, is left and logged'
+time: '2026-12-16T19:09:14.879544215Z'

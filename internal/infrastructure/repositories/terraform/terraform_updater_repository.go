@@ -161,7 +161,7 @@ func (u *UpdaterRepository) CreateUpdatePRs(
 		return []entities.PullRequest{}, nil
 	}
 
-	return u.createUpgradePR(ctx, provider, repo, opts, plan)
+	return u.createUpgradePR(ctx, provider, repo, opts, plan, allDeps)
 }
 
 // ApplyUpdates implements repositories.LocalUpdater for the clone-based pipeline.
@@ -194,7 +194,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	logger.Infof("[terraform] %s/%s: found %d dependencies to upgrade (local)",
 		repo.Organization, repo.Name, len(upgrades))
 
-	fileChanges := applyUpgrades(upgrades)
+	fileChanges := applyUpgrades(upgrades, allDeps, localTestFiles(repoDir, opts.PathScope))
 	if err := support.WriteFileChanges(repoDir, fileChanges); err != nil {
 		return nil, err
 	}
@@ -435,6 +435,7 @@ func (u *UpdaterRepository) createUpgradePR(
 	repo entities.Repository,
 	opts entities.UpdateOptions,
 	plan upgradePlan,
+	pins []depWithContent,
 ) ([]entities.PullRequest, error) {
 	upgrades := plan.upgrades
 	branchName := generateBranchName(upgrades)
@@ -442,7 +443,7 @@ func (u *UpdaterRepository) createUpgradePR(
 		return []entities.PullRequest{}, nil
 	}
 
-	fileChanges := applyUpgrades(upgrades)
+	fileChanges := applyUpgrades(upgrades, pins, remoteTestFiles(ctx, provider, repo))
 	fileChanges = appendChangelogEntry(ctx, provider, repo, upgrades, fileChanges)
 
 	return support.PushChangesAndOpenPullRequest(ctx, provider, repo, opts, support.BranchPullRequest{
@@ -741,7 +742,10 @@ func normalizeVersion(version string) string {
 
 // --- upgrade application ---
 
-func applyUpgrades(tasks []upgradeTask) []entities.FileChange {
+// applyUpgrades rewrites the pins tasks move, then the identical literals of the tests of the
+// modules whose pins moved (see pairTestLiterals). pins is every pin the scan found, which
+// tells a literal another pin also holds apart from one only a moved pin holds.
+func applyUpgrades(tasks []upgradeTask, pins []depWithContent, tests *testFileSource) []entities.FileChange {
 	// Group by file path
 	fileContent := make(map[string]string)
 	for _, t := range tasks {
@@ -766,6 +770,10 @@ func applyUpgrades(tasks []upgradeTask) []entities.FileChange {
 		}
 		fileContent[t.dep.FilePath] = content
 	}
+
+	// Every kind that rewrites a pin in a .tf file lists its edits here, so the module's tests
+	// follow them in one pass.
+	pairTestLiterals(fileContent, chartEdits(tasks), pins, tasks, tests)
 
 	var changes []entities.FileChange
 	for path, content := range fileContent {
