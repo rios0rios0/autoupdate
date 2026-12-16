@@ -101,6 +101,20 @@ providers:
 #    repositories: ['my-org/infrastructure']
 #    paths: ['environments/prod/**', 'environments/root.hcl']
 
+# (optional, layer 3 only) the path prefixes under which image references in .tf and .hcl
+# files are served by a pull-through cache, and the registry each one mirrors. A reference
+# starting with `prefix` (whole path segments; it may start with the cache's host) has its tags
+# read from `registry` and keeps its prefix when it moves. Without a rule, a reference with no
+# host is read on Docker Hub. `repositories` and `paths` limit a rule as in image_registries;
+# the first rule covering the file whose prefix matches is used. A target repository may not
+# set it.
+#image_mirrors:
+#  - prefix: 'mirror/dockerhub'
+#    registry: 'docker.io'
+#  - prefix: 'registry.example.com/cache/ghcr'
+#    registry: 'ghcr.io'
+#    paths: ['environments/**']
+
 # (optional) send the upgrades to some files to a pull request of their own, from the branch
 # `<aggregate_branch_prefix><name>-<date>`, and leave them out of the repository's main pull
 # request. `name` is lowercase letters and digits joined by single `-`, `_` or `.`, at most 40

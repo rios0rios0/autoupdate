@@ -344,3 +344,25 @@ func ChooseChartVersion(current string, versions []entities.ChartVersion, allowM
 func ChangelogEntries(upgrades []upgradeTask) []string {
 	return changelogEntries(upgrades)
 }
+
+// DepKindRegistryImage is exported for testing.
+const DepKindRegistryImage = depKindRegistryImage
+
+// NewUpdaterRepositoryWithImagesForTest creates an updater that asks the registries image
+// references name through images.
+func NewUpdaterRepositoryWithImagesForTest(images repositories.ImageManifestRepository) *UpdaterRepository {
+	return &UpdaterRepository{registry: nil, charts: nil, images: images}
+}
+
+// RegistryImageLiteral returns the literal an image pinned by its full reference is written as.
+func RegistryImageLiteral(dc DepWithContent) string {
+	if dc.Image == nil {
+		return ""
+	}
+	return dc.Image.written()
+}
+
+// ApplyRegistryImageUpgrade is exported for testing.
+func ApplyRegistryImageUpgrade(content string, task UpgradeTask) string {
+	return applyRegistryImageUpgrade(content, task)
+}

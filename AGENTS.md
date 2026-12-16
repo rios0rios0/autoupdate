@@ -280,7 +280,7 @@ with `MergeUpdatersConfig` afterwards. Apply is atomic, and a comments-only docu
 
 Only the operator's layer is `ScopeOperator`. The other three decode through
 `RestrictedConfig`, which has **no field** for `providers`, any credential,
-`aggregate_branch_prefix`, `concurrency` or `image_registries` -- enforcement by schema, not by
+`aggregate_branch_prefix`, `concurrency`, `image_registries` or `image_mirrors` -- enforcement by schema, not by
 a check that has to run at the right moment. `operatorOnlyKeys` only reports what was ignored. One field it *does*
 have is accepted in one direction only: `cleanup_stale_branches` may be switched **off** by
 a restricted layer and never on (`acceptSwitchOff`). Off can only ever remove an action, and
@@ -1092,14 +1092,37 @@ nothing downstream catches it: the version pin really did move, so the branch, t
 changelog entry and the PR title are all consistent with an upgrade that never reaches the build.
 
 The `dockerfile` updater owns them. `fromPattern` captures the digest, the Docker Hub listing that
-already answers "does this tag exist?" carries each tag's digest (`registryTag`), and `applyUpgrades`
+already answers "does this tag exist?" carries each tag's digest (`registryTag`), any other digest is
+asked through `ImageManifestRepository.ManifestDigest` (`imagePlanner.digest`), and `applyUpgrades`
 rewrites `image:tag@digest` as one unit through `upgradeTask.currentRef`/`newRef`. The substitution
 goes through `replaceRef`, which requires the match to end the reference: a plain `python:3.13-slim`
 also occurs inside `python:3.13-slim@sha256:...`, so a substring replace would rewrite the
 digest-pinned clause it was told to leave alone (and `python:3.1` inside `python:3.13` is the same trap
-one tag narrower). When the registry reports no digest for the tag being moved to, the clause is left
+one tag narrower). When the digest of the tag being moved to cannot be resolved, the clause is left
 exactly as it is — writing the tag alone pins the previous manifest beside a version it is not, and
 dropping the digest silently un-pins an image the repository pinned on purpose.
+
+A digest-pinned clause with no newer tag is refreshed (`imagePlanner.refresh`): when its unchanged tag
+resolves to a different `sha256:` digest, the task keeps the tag and moves the digest
+(`upgradeTask.refreshesDigest`), and the branch (`chore/refresh-<image>-<tag>-<12 hex>`, `<image>` the
+last path segment, unique per digest so a later refresh never reuses a merged branch), commit, title and
+table say *refreshed the digest* rather than "from X to X". The dependency change names the tag with each
+short digest (`1.2.3@sha256:<12 hex>`), the remote changelog entry is rendered from it through
+`entities.DependencySentence` so both paths word it alike, and `tagVariant` drops an `@digest`, so a
+second refresh of a tag merges into the pending entry instead of adding one. A clause with a newer tag
+whose digest cannot be resolved is left whole, never refreshed beside a tag that is behind.
+
+`FROM` clauses on any registry are read (`image_planner.go`): `splitRegistry` takes the host from the
+first segment (a dot, a colon or `localhost`, as Docker reads it), `imagePlanner.sourceOf` maps an
+`image_mirrors` prefix first, as `upstreamOf` does for Terraform pins, then defaults to Docker Hub with
+`library/` for one segment. Docker Hub stays on its tag API (`fetchTagsFunc`, which carries digests);
+every other registry goes through the anonymous `ociregistry` client the updater is built with
+(`NewUpdaterRepositoryWithDeps`), so operator credentials are never sent to a host a Dockerfile names.
+Tags follow `imagetag.BestUpgradeFor`; `parseVersionTag` also reads a word prefix (`bookworm-1.2.3`),
+which a candidate must repeat. A tag that is not a version is scanned only when a `sha256:` digest is
+pinned beside it, and then only refreshed. `fromPattern` accepts a host with a port and requires the tag
+to end the reference (a space, a `\r` or the end of the line), so `registry.example.com:5000/...` is never
+read as tag `5000`.
 
 Every other rewrite path has no registry, and therefore skips a digest-pinned clause instead of
 half-rewriting it: `support.DockerfileTagUpdateScript`, where the `sed` address and
@@ -1199,6 +1222,44 @@ the host (`credHelpers`, else `credsStore`) before the `auths` entry. Only a bar
 the lookup is lazy so a public registry never reaches the store, and a credential is only ever looked up
 by, and sent for, its own host. Tests drive it against `httptest.NewTLSServer` and stub the helper runner;
 `TestRunCredentialHelper` runs a real helper script from `PATH`.
+
+### Image References in Terraform and Terragrunt Files
+
+Besides the bare-name pins above, the Terraform updater moves every string literal of a `.tf` or `.hcl`
+file that is a whole image reference with a version tag (`registry_image_pins.go`,
+`registry_image_upgrades.go`), as `depKindRegistryImage` dependencies of the same plan, pull request and
+changelog. They never reach `sourceResolver` or the provider: the registry that serves an image versions it.
+
+- **Scan** (`scanRegistryImagePins`). Every `hclsyntax.TemplateExpr` that is one literal with no escape
+  sequence (`stringLiteral`), in any attribute, object keys excepted (`ObjectConsKeyExpr`). `parseImageReference`
+  follows the Docker rule -- the first segment is a host only when it holds a `.` or `:` or is `localhost`
+  -- and rejects what only looks like a reference: a bare `sha256:<hex>`, a one-segment hostless name with
+  a dot (a service address), a name with no letter (`11:00`). A digest-only reference and a tag
+  `imagetag.ParsePinned` cannot read are logged and dropped before any request. `deploysImagePins` applies
+  as for the bare-name scan. In an `.hcl` file a literal `imagePinPattern` matches belongs to the bare-name
+  scan alone (`claimedImageLiterals`, keyed by the literal's start offset), so an internal `api:1.4.0`
+  is never looked up on Docker Hub.
+- **Registry** (`upstreamOf`). An `image_mirrors` rule (`entities.ImageMirrorRule`, operator-only like
+  `image_registries`, validated in `ValidateSettings`) maps a prefix to the registry it mirrors; else the
+  written host; else Docker Hub, with `library/` for one segment. `ociregistry.APIHost` sends `docker.io`
+  to `registry-1.docker.io`. The client is `ociregistry.NewAnonymousRegistryRepository`: the repository
+  names the host, so the operator's credentials never reach it (the reason `helmchart` is anonymous too).
+  `image_registries` rules are not applied to this kind: `ImageRepository()` would prefix a namespace to a
+  full reference.
+- **Resolve-or-skip** (`registryImagePlanner.plan`). The current tag must be in the registry's listing, or
+  the literal is not a pin; a registry that cannot be asked leaves it. The choice is the Dockerfile rule
+  (`internal/support/imagetag`: same suffix, same precision, same leading `v`, `allow_major_updates`, and
+  with majors refused a three-part tag stays on its minor), so a four-part tag is not readable and is
+  skipped. Hold markers as for the bare-name pins, except that `autoupdate:hold-major` is the
+  Dockerfile rule with majors refused, so a three-part tag stays on its minor (`heldMinor` names
+  the newer minor it did not take).
+- **Digests**. A pin carrying `@sha256:` moves only with the new tag's digest
+  (`ImageManifestRepository.ManifestDigest`: a HEAD on the manifest accepting the OCI index and Docker
+  manifest list first, `Docker-Content-Digest`, a GET and its hash when the header is missing, anything but
+  SHA-256 refused). No digest, no move: the pin is reported as `heldNoDigest`.
+- **Rewrite** (`applyRegistryImageUpgrade`). The quoted literal on the pin's line, at the column it was
+  read, or as the only copy on that line when an earlier edit of the line (a chart version, rewritten
+  first) moved it; anything else leaves the file. Only the tag and digest characters change.
 
 ### Helm Chart Pins in Terraform
 

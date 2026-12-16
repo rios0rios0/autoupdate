@@ -76,7 +76,7 @@ func (r *RegistryRepository) fetchToken(
 	ctx context.Context, host string, ch challenge, credential Credential, defaultScope string,
 ) (string, error) {
 	realm, err := url.Parse(ch.params["realm"])
-	if err != nil || realm.Scheme != "https" || realm.Host == "" {
+	if err != nil || realm.Scheme != httpsScheme || realm.Host == "" {
 		return "", fmt.Errorf("%w: %s names a token service that is not an HTTPS URL", ErrUnauthorized, host)
 	}
 

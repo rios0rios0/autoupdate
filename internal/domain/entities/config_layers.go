@@ -317,6 +317,8 @@ const (
 		"repository's own file has been read"
 	reasonRegistries = "which registry an image pin is checked against, and so which hosts " +
 		"receive the operator's registry credentials, is the operator's to configure"
+	reasonMirrors = "which registry a mirrored image pin is read from, and so which hosts " +
+		"the run asks about a repository's pins, is the operator's to configure"
 )
 
 // operatorOnlyKeys names the top-level keys a restricted layer may write and AutoUpdate
@@ -330,6 +332,7 @@ var operatorOnlyKeys = map[string]string{
 	"aggregate_branch_prefix":   reasonDeletion,
 	"concurrency":               reasonFanOut,
 	"image_registries":          reasonRegistries,
+	"image_mirrors":             reasonMirrors,
 	"github_access_token":       reasonCredential,
 	"gitlab_access_token":       reasonCredential,
 	"azure_devops_access_token": reasonCredential,

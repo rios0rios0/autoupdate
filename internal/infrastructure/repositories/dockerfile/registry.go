@@ -6,10 +6,9 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
-	"strings"
 	"time"
 
-	"golang.org/x/mod/semver"
+	"github.com/rios0rios0/autoupdate/internal/support/imagetag"
 )
 
 const (
@@ -19,10 +18,12 @@ const (
 
 // parsedImageRef represents a parsed Docker FROM clause image reference.
 type parsedImageRef struct {
+	Registry  string // registry host as written: "ghcr.io", "quay.io"; "" when the name has none
 	Namespace string // "" for official images, "bitnami" for bitnami/redis, etc.
 	Image     string // "golang", "python", "alpine", etc.
 	Tag       string // full tag: "1.25.7", "3.13-slim-bullseye"
-	Version   string // parsed version part: "1.25.7", "3.13"
+	Prefix    string // what the tag writes before its version: "", "v", "bookworm-"
+	Version   string // parsed version part: "1.25.7", "3.13"; "" for a tag that is not a version
 	Suffix    string // parsed suffix part: "", "-slim-bullseye"
 	Precision int    // number of version parts: 2 for MAJOR.MINOR, 3 for MAJOR.MINOR.PATCH
 
@@ -43,12 +44,25 @@ type registryTag struct {
 	Digest string
 }
 
-// FullName returns the fully qualified image name (e.g., "golang" or "bitnami/redis").
+// FullName returns the image name as the clause writes it (e.g., "golang", "bitnami/redis" or
+// "ghcr.io/example/app").
 func (p *parsedImageRef) FullName() string {
-	if p.Namespace == "" {
-		return p.Image
+	name := p.Image
+	if p.Namespace != "" {
+		name = p.Namespace + "/" + name
 	}
-	return p.Namespace + "/" + p.Image
+	if p.Registry != "" {
+		name = p.Registry + "/" + name
+	}
+	return name
+}
+
+// pinned returns the tag's version as the shared tag rule reads it.
+func (p *parsedImageRef) pinned() imagetag.Pinned {
+	return imagetag.Pinned{
+		Version: p.Version, Suffix: p.Suffix, Precision: p.Precision,
+		Prefix: p.Prefix,
+	}
 }
 
 // --- Docker Hub API ---
@@ -130,133 +144,42 @@ func fetchTagPage(
 
 // --- tag parsing ---
 
-// versionPartPattern matches the leading version digits in a tag.
-var versionPartPattern = regexp.MustCompile(`^(\d+(?:\.\d+)*)(.*)$`)
-
-// parseTag splits a Docker tag into version and suffix components.
-// For example: "3.13-slim-bullseye" -> ("3.13", "-slim-bullseye", 2, true).
+// parseTag splits a Docker tag into version and suffix components; the rule is shared with
+// the Terraform updater's image pins (imagetag.ParseTag).
 func parseTag(tag string) (string, string, int, bool) {
-	m := versionPartPattern.FindStringSubmatch(tag)
-	if len(m) < 3 { //nolint:mnd // need full match + 2 capture groups
-		return "", "", 0, false
-	}
-
-	version := m[1]
-	suffix := m[2]
-	precision := len(strings.Split(version, "."))
-
-	// Validate that the version part is semver-like
-	normalized := normalizeToSemver(version)
-
-	if !semver.IsValid(normalized) {
-		return "", "", 0, false
-	}
-
-	return version, suffix, precision, true
+	return imagetag.ParseTag(tag)
 }
 
-// findBestUpgrade finds the highest compatible tag for a given current reference.
-// It matches tags with the same suffix and upgrades within the same major version.
-// findBestUpgrade picks the newest tag that is a valid replacement for current.
-//
-// allowMajorUpdates is threaded through rather than assumed. This updater used to
-// refuse every major unconditionally, which made it the strictest of the ten and
-// the only one whose answer no configuration could change: a Dockerfile on
-// `node:20` stayed on 20 for ever, including past its end of life.
+// wordPrefixPattern matches a tag that writes one or more lowercase words before its version,
+// each ending in `-`: `bookworm-1.2.3`, `jammy-20240111`.
+var wordPrefixPattern = regexp.MustCompile(`^((?:[a-z][a-z0-9]*-)+)(\d.*)$`)
+
+// parseVersionTag reads a tag as a version: bare, after a `v` (imagetag.ParsePinned), or after
+// a word prefix such as a distribution's codename. A candidate tag must then carry the same
+// prefix, so `bookworm-1.2.3` only ever moves to another `bookworm-` tag.
+func parseVersionTag(tag string) (imagetag.Pinned, bool) {
+	if pinned, ok := imagetag.ParsePinned(tag); ok {
+		return pinned, true
+	}
+
+	match := wordPrefixPattern.FindStringSubmatch(tag)
+	if match == nil {
+		return imagetag.Pinned{}, false
+	}
+	version, suffix, precision, ok := imagetag.ParseTag(match[2])
+	if !ok {
+		return imagetag.Pinned{}, false
+	}
+	return imagetag.Pinned{
+		Version: version, Suffix: suffix, Precision: precision,
+		Prefix: match[1],
+	}, true
+}
+
+// findBestUpgrade picks the newest tag that is a valid replacement for current, by the rule
+// the Terraform updater's image pins share (imagetag.BestUpgradeFor).
 func findBestUpgrade(
 	current *parsedImageRef, availableTags []string, allowMajorUpdates bool,
 ) string {
-	var bestVersion string
-	var bestTag string
-	curNorm := normalizeToSemver(current.Version)
-
-	for _, tag := range availableTags {
-		version, ok := compatibleUpgradeVersion(tag, current, curNorm, allowMajorUpdates)
-		if !ok {
-			continue
-		}
-
-		newNorm := normalizeToSemver(version)
-		if bestVersion == "" || semver.Compare(newNorm, normalizeToSemver(bestVersion)) > 0 {
-			bestVersion = version
-			bestTag = tag
-		}
-	}
-
-	return bestTag
-}
-
-// compatibleUpgradeVersion checks if a tag is a valid upgrade candidate for the current image.
-// Returns the version string and true if compatible, empty and false otherwise.
-//
-// The suffix and precision must always match: `python:3.13-slim` may only become
-// another `-slim` tag written to the same number of parts, because those encode
-// what the Dockerfile chose rather than how far behind it is.
-//
-// The version *distance* rules are what allowMajorUpdates governs. With majors
-// refused the tag must stay on the same major, and a patch-pinned reference
-// (three parts) must also stay on the same minor -- the pre-existing behaviour,
-// kept exactly. With majors allowed both fall away: crossing a major implies
-// crossing a minor, so keeping the second rule would leave a three-part pin
-// unable to move at all and the setting quietly inert for it.
-func compatibleUpgradeVersion(
-	tag string, current *parsedImageRef, curNorm string, allowMajorUpdates bool,
-) (string, bool) {
-	version, tagSuffix, tagPrecision, ok := parseTag(tag)
-	if !ok || tagSuffix != current.Suffix || tagPrecision != current.Precision {
-		return "", false
-	}
-
-	newNorm := normalizeToSemver(version)
-	if !semver.IsValid(curNorm) || !semver.IsValid(newNorm) {
-		return "", false
-	}
-
-	if semver.Compare(newNorm, curNorm) <= 0 {
-		return "", false
-	}
-
-	if allowMajorUpdates {
-		return version, true
-	}
-
-	if semver.Major(newNorm) != semver.Major(curNorm) {
-		return "", false
-	}
-
-	// For patch-pinned versions (3 parts), stay within same minor.
-	if current.Precision >= 3 { //nolint:mnd // 3-part = patch-pinned
-		curMinor := semver.Major(curNorm) + "." + extractMinor(curNorm)
-		newMinor := semver.Major(newNorm) + "." + extractMinor(newNorm)
-		if curMinor != newMinor {
-			return "", false
-		}
-	}
-
-	return version, true
-}
-
-// normalizeToSemver ensures a version string is valid semver by prepending "v"
-// and padding to 3 parts if needed.
-func normalizeToSemver(version string) string {
-	v := version
-	if !strings.HasPrefix(v, "v") {
-		v = "v" + v
-	}
-
-	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
-	for len(parts) < 3 {
-		parts = append(parts, "0")
-	}
-
-	return "v" + strings.Join(parts, ".")
-}
-
-// extractMinor extracts the minor version number from a semver string.
-func extractMinor(v string) string {
-	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
-	if len(parts) >= 2 { //nolint:mnd // need at least major.minor
-		return parts[1]
-	}
-	return "0"
+	return imagetag.BestUpgradeFor(current.pinned(), availableTags, allowMajorUpdates)
 }

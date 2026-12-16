@@ -33,7 +33,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 
 | Ecosystem      | Detected by                            | What it does                                                                                                                                                    |
 |----------------|----------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Terraform      | `*.tf`                                 | Detects Git-based module sources with `?ref=` tags, upgrades to latest tag, moves the container images a Terragrunt `.hcl` file pins by bare name -- see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files) -- and the chart versions `helm_release` resources pin -- see [Helm Chart Pins](#helm-chart-pins) |
+| Terraform      | `*.tf`                                 | Detects Git-based module sources with `?ref=` tags, upgrades to latest tag, moves the container images a Terragrunt `.hcl` file pins by bare name -- see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files) -- and those any `.tf` or `.hcl` file pins by their full reference, digest included -- see [Image References in Terraform and Terragrunt Files](#image-references-in-terraform-and-terragrunt-files) -- and the chart versions `helm_release` resources pin -- see [Helm Chart Pins](#helm-chart-pins) |
 | Go             | `go.mod`                               | Upgrades the Go version in every `go.mod` (root and nested modules), running `go get -u -t ./...` and `go mod tidy` in each                                       |
 | Python         | `pyproject.toml`, `requirements.txt`   | Upgrades through the manager the repository already uses -- PDM or pip -- never migrating it from one to the other                                               |
 | JavaScript     | `package.json`                         | Upgrades with the package manager the lockfile names (`pnpm`, `yarn`, or `npm`) and bumps `.nvmrc`/`.node-version`                                                |
@@ -41,7 +41,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 | Ruby           | `Gemfile`, `*.gemspec`                 | Runs `bundle update`, raising the pessimistic (`~>`) constraints in `Gemfile` past a major when one resolves, and bumps `.ruby-version`                          |
 | Java           | `build.gradle`, `pom.xml`              | Upgrades dependencies through Gradle or Maven, whichever the repository builds with                                                                              |
 | C#             | `*.csproj`, `*.sln`                    | Upgrades NuGet package references                                                                                                                                |
-| Dockerfile     | `Dockerfile`                           | Upgrades base image tags, verifying each against the registry, re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to, and moves `apt-get install package=version` pins -- see [apt Package Pins in Dockerfiles](#apt-package-pins-in-dockerfiles) |
+| Dockerfile     | `Dockerfile`                           | Upgrades base image tags on any registry -- see [Base Images on Any Registry](#base-images-on-any-registry) -- verifying each against the registry, re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to, refreshes the digest of an unchanged tag, and moves `apt-get install package=version` pins -- see [apt Package Pins in Dockerfiles](#apt-package-pins-in-dockerfiles) |
 | Pipeline/CI    | pipeline YAML                          | Upgrades pinned action refs (`uses: owner/repo@v4`, whose tags are always read from GitHub, wherever the workflow is hosted) and language versions in `.github/workflows/`, `azure-devops/`, `azure-pipelines.yml` and `.azure-pipelines.yml` |
 
 Scans cover everything the repository commits, including hidden directories such as `.github/` and
@@ -81,6 +81,22 @@ Alpine suffix such as `-alpine3.23` that lacks it, the newest `-alpine3.N` that 
 unchanged, a warning names the file and the missing tag, and the `go` directive is not raised past the
 Go that builder ships, since a builder below `go.mod` fails every build run with `GOTOOLCHAIN=local`.
 
+## Base Images on Any Registry
+
+A `FROM` clause is read on the registry it names: Docker Hub when it names none (`golang`,
+`bitnami/redis`, `docker.io/library/busybox`), otherwise its host (`ghcr.io/example/app`,
+`quay.io/brancz/kube-rbac-proxy`, `registry.example.com:5000/team/app`). Docker Hub is read through
+its tag API, every other registry through the OCI Distribution API, anonymously: the repository being
+updated names the host, so your registry credentials are never sent to it, and an image on a registry
+that requires a login is left alone. A `FROM` under an `image_mirrors` prefix is read on the registry
+the prefix mirrors and keeps its prefix, as described in [Pull-Through Caches](#pull-through-caches).
+
+A tag moves by the rule the Terraform image references share: to the newest tag written with the same
+suffix, the same number of version parts and the same prefix, so `1.25.4-alpine` moves only to another
+three-part `-alpine` tag, `v0.15.0` only to another `v` tag, and `bookworm-1.2.3` only to another
+`bookworm-` tag. A tag that is not a version (`latest`, `stable`) is left alone, unless a digest is
+pinned beside it, which is then refreshed (see below).
+
 ## Digest-Pinned Base Images
 
 A `Dockerfile` may pin a base image by both tag and digest:
@@ -91,12 +107,20 @@ FROM python:3.13-slim@sha256:1f2e...
 
 The digest is what Docker actually resolves. Moving the tag alone would produce a diff that reads as an
 upgrade while the build keeps pulling the previous image, so the two halves are always rewritten
-together: the Dockerfile updater takes the digest of the new tag from the same registry listing that
-told it the tag exists, and writes both.
+together: the Dockerfile updater takes the digest of the new tag from Docker Hub's tag listing, or asks
+the registry for the tag's manifest -- the image index of a multi-architecture image, never one
+platform's manifest -- and writes both.
 
-When the registry reports no digest for the tag being moved to, the clause is left exactly as it is.
+When the digest of the tag being moved to cannot be resolved, the clause is left exactly as it is.
 Dropping the digest would silently un-pin an image the repository pinned on purpose, and writing the
 tag without it would pin the old manifest beside a version it is not.
+
+A digest-pinned clause with no newer tag is refreshed instead: when the registry now answers a different
+digest for the unchanged tag, as it does when a tag is rebuilt for a security fix, the pin moves to that
+digest and the tag stays. A pin on one platform's manifest moves to the tag's image index, which pulls
+the same platform's image. The pull request says so (*refreshed the digest of `python:3.13-slim`*), and
+the changelog names both digests. Only a `sha256:` digest is refreshed, and one that cannot be resolved
+is left as it is.
 
 The language updaters (Go, Python, JavaScript, Java, C#, Ruby) also refresh the base image of their own
 runtime in a `Dockerfile`. They do that inside the generated upgrade script, which does not talk to a
@@ -234,6 +258,74 @@ names for the host (`credHelpers`, else `credsStore`) before reading its `auths`
 asked anonymously first, a credential is looked up only when the registry asks for one, and only the one
 stored for that registry's host is sent -- to the registry, or to the token service it names, which must
 be HTTPS.
+
+## Image References in Terraform and Terragrunt Files
+
+Any string in a `.tf` or `.hcl` file that is a whole container image reference with a version tag is a pin
+the Terraform updater moves, wherever it is written: a variable's default, a `locals` value, a Terragrunt
+`inputs` or `locals` value, a `set { value = ... }`, an `env { value = ... }`, an object's attribute.
+
+```hcl
+variable "proxy_image" {
+  default = "quay.io/brancz/kube-rbac-proxy:v0.15.0"
+}
+
+locals {
+  probe_image = "busybox:1.34"
+  app_image   = "ghcr.io/example/app:1.2.0@sha256:0123...cdef"
+  cache_image = "mirror/dockerhub/library/redis:7.2-alpine"
+}
+```
+
+- **The registry that serves the image versions it.** A reference naming a host (`quay.io/...`,
+  `registry.example.com:5000/...`) is read on that host; one without a host is a Docker Hub image, and a
+  one-segment name an official one (`busybox` is `library/busybox`). Registries are asked anonymously,
+  through the OCI Distribution API: the repository being updated names the host, so your registry
+  credentials are never sent to it.
+- **Only what the registry confirms.** A string becomes a pin only when the registry holds the tag it is on,
+  so a value that merely looks like an image -- `"redis:6379"` -- is left alone. When a registry cannot be
+  asked, the pin stays where it is.
+- **The same rule as a Dockerfile.** A pin moves to the newest tag written with the same suffix, the same
+  number of version parts and the same leading `v`: `1.25.4-alpine` only to another three-part `-alpine`
+  tag, `1.34` only to another two-part tag, `v0.15.0` only to another `v` tag. A new major follows
+  `allow_major_updates`, and with majors refused a three-part tag also stays on its minor. A tag the rule
+  cannot read as a version -- `latest`, `pg16`, a four-part `24.3.2.1` -- is logged and left alone.
+- **A digest moves with its tag.** A pin carrying `@sha256:` is re-pinned to the digest the new tag
+  resolves to: the image index of a multi-architecture image, never one platform's manifest. When that
+  digest cannot be resolved, the pin is not moved at all, and the pull request lists the newer tag under
+  **Not applied**. A reference pinned by digest alone has no tag to compare and is logged and left alone.
+- **Only the tag and the digest change.** The name, any mirror prefix, the quotes and the rest of the line
+  stay byte for byte as they were.
+- **Tests, examples and hold markers** work as for the images a Terragrunt file pins by bare name: test
+  and mock files and anything under an `examples` or `tests` directory are not scanned, and
+  `autoupdate:hold` or `autoupdate:hold-major` after the reference, on its line, holds it.
+  `autoupdate:hold-major` refuses majors for that reference alone, so under the Dockerfile rule a
+  three-part tag also stays on its minor, where a bare-name pin would move within its major.
+
+A string such as `api_image = "api:1.4.0"` in a Terragrunt file is still read as your organization's own
+image (see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files)), and never also looked up on
+Docker Hub. A reference built by interpolation (`"${var.registry}/app:1.2.0"`) is not read.
+
+### Pull-Through Caches
+
+A cluster that pulls through a cache often writes the reference without a host, under a path prefix the
+cache serves: `mirror/dockerhub/library/redis:7.2-alpine`. Tell AutoUpdate which registry each prefix
+mirrors, and the pin is read there while keeping its prefix:
+
+```yaml
+# Your configuration (layer 3) -- a target repository's own file cannot set this
+image_mirrors:
+  - prefix: 'mirror/dockerhub'              # the start of the reference, whole path segments
+    registry: 'docker.io'                   # the registry it mirrors
+  - prefix: 'registry.example.com/cache/ghcr'  # a prefix may start with the cache's host
+    registry: 'ghcr.io'
+    repositories: ['my-org/infrastructure'] # optional: right-anchored patterns, as in exclude_repos
+    paths: ['environments/**']              # optional: `*` stays in one directory, `**` spans any number
+```
+
+The first rule covering the file whose prefix starts the reference is used. Without a rule, a reference
+with no host is read on Docker Hub, where a cache's prefix names nothing, and the pin is left alone.
+The same rules map the `FROM` clauses of a `Dockerfile`.
 
 ## Helm Chart Pins
 
@@ -459,7 +551,9 @@ These are left alone, and never looked up:
   (see [Terragrunt Inputs](#terragrunt-inputs)), or through `terraform_remote_state`;
 - the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
   directory passes, which shows or checks the module rather than deploying it;
-- the image tags a release sets beside the chart, in `values` or `set`.
+- a bare image tag a release sets beside the chart, in `values` or `set` (`tag = "1.2.3"`); a whole
+  image reference there is a pin of its own (see
+  [Image References in Terraform and Terragrunt Files](#image-references-in-terraform-and-terragrunt-files));
 - a test literal another pin of the module also holds (see [Module Tests](#module-tests)).
 
 ## npm Upgrades and Peer Dependencies
@@ -615,6 +709,12 @@ image_registries:
     repositories: ['my-org/infrastructure']
     paths: ['environments/prod/**']
 
+# Read the image references written under a pull-through cache's prefix on the registry
+# the cache mirrors -- see "Pull-Through Caches".
+image_mirrors:
+  - prefix: 'mirror/dockerhub'
+    registry: 'docker.io'
+
 # Send the upgrades to some files to a pull request of their own, apart from the
 # rest of the repository's -- see "Separate Pull Requests".
 separate_pull_requests:
@@ -694,6 +794,7 @@ And the keys it may **not** set, which are reported and ignored when a repositor
 | `aggregate_branch_prefix` | The prefix decides which branches stale-branch cleanup **deletes**, and whose pull requests it closes |
 | `concurrency` | The fan-out is decided per organization, before any repository's own file has been read |
 | `image_registries` | The registry check sends your registry credentials, so which hosts it talks to -- and whether it runs -- is not a repository's to decide |
+| `image_mirrors` | It decides which registry a mirrored image reference is read from, and so which hosts the run asks about a repository's pins |
 
 This is not a trust check that runs at the right moment: the three non-operator layers
 decode through a struct that has no field for those keys, so there is nowhere for them to

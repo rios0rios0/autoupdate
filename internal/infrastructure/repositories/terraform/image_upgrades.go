@@ -39,6 +39,11 @@ const (
 	// heldOnMajorByComment: the tag is on a newer major, and an `autoupdate:hold-major`
 	// comment keeps the pin on its own.
 	heldOnMajorByComment
+	// heldNoDigest: the pin carries a digest, and the newer tag's could not be resolved.
+	heldNoDigest
+	// heldMinor: the tag is on a newer minor of the pin's major, which a tag written to its
+	// patch only moves to when majors are allowed.
+	heldMinor
 )
 
 // heldUpgrade is a newer tag an image pin was not moved to.
@@ -62,6 +67,11 @@ func (h heldUpgrade) describe() string {
 		return heldByCommentReason
 	case heldOnMajorByComment:
 		return heldOnMajorByCommentReason
+	case heldMinor:
+		return "it is a new minor version of a tag pinned to its patch, which moves only within its minor " +
+			"while majors are refused"
+	case heldNoDigest:
+		return fmt.Sprintf("its digest could not be resolved on `%s`, and the pin carries one", h.registry)
 	}
 	return "it was not applied"
 }

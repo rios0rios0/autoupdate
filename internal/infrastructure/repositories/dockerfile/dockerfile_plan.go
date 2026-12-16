@@ -8,6 +8,7 @@ import (
 	logger "github.com/sirupsen/logrus"
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
+	"github.com/rios0rios0/autoupdate/internal/domain/repositories"
 )
 
 const (
@@ -24,13 +25,20 @@ type dockerfilePlan struct {
 }
 
 // determinePlan resolves the base image and apt pin upgrades of a set of
-// Dockerfiles.
-func determinePlan(ctx context.Context, files []dockerfileSource, allowMajorUpdates bool) dockerfilePlan {
+// Dockerfiles, the base images through images, the registry client the updater
+// is built with.
+func determinePlan(
+	ctx context.Context,
+	files []dockerfileSource,
+	images repositories.ImageManifestRepository,
+	opts entities.UpdateOptions,
+	repo entities.Repository,
+) dockerfilePlan {
 	var plan dockerfilePlan
 	if refs := scanImageRefs(files); len(refs) > 0 {
-		plan.images = determineUpgrades(ctx, refs, allowMajorUpdates)
+		plan.images = newImagePlanner(images, opts, repo).determine(ctx, refs)
 	}
-	plan.apt = determineAptUpgrades(ctx, files, allowMajorUpdates)
+	plan.apt = determineAptUpgrades(ctx, files, opts.AllowMajorUpdates)
 	return plan
 }
 
