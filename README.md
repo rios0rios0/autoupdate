@@ -294,6 +294,8 @@ locals {
   resolves to: the image index of a multi-architecture image, never one platform's manifest. When that
   digest cannot be resolved, the pin is not moved at all, and the pull request lists the newer tag under
   **Not applied**. A reference pinned by digest alone has no tag to compare and is logged and left alone.
+- **A digest never moves on its own.** A pin whose tag stays is left exactly as written, even when the
+  registry now serves another image under that tag, and a digest is never added to a pin written without one.
 - **Only the tag and the digest change.** The name, any mirror prefix, the quotes and the rest of the line
   stay byte for byte as they were.
 - **Tests, examples and hold markers** work as for the images a Terragrunt file pins by bare name: test
@@ -301,6 +303,33 @@ locals {
   `autoupdate:hold` or `autoupdate:hold-major` after the reference, on its line, holds it.
   `autoupdate:hold-major` refuses majors for that reference alone, so under the Dockerfile rule a
   three-part tag also stays on its minor, where a bare-name pin would move within its major.
+
+### Tags Written Apart from Their Image
+
+A chart's values, a `set` block or a variable often hold the tag alone, with the image named somewhere
+else or not at all. A tag says nothing about the image it belongs to, so it is left alone unless a comment
+after it, on its line, names the image:
+
+```hcl
+variable "app_version" {
+  default = "2.29.0" # autoupdate:image ghcr.io/example/app
+}
+
+resource "helm_release" "proxy" {
+  values = [yamlencode({ image = { tag = "v0.15.0" /* autoupdate:image quay.io/brancz/kube-rbac-proxy */ } })]
+
+  set {
+    name  = "image.tag"
+    value = "1.2.3@sha256:0123...cdef" # autoupdate:image mirror/dockerhub/team/app
+  }
+}
+```
+
+The marker names the image as a reference would, without a tag, a mirror prefix included, and the
+literal before it -- a tag, or a tag and its digest -- then follows every rule above: the tag moves on that
+registry, a digest moves with it, and the hold markers apply. The marker belongs to the
+string just before it: on a line holding several strings, only the last one before the comment is read.
+A marker that names a tag or a digest, or no image at all, is logged and ignored.
 
 A string such as `api_image = "api:1.4.0"` in a Terragrunt file is still read as your organization's own
 image (see [Image Pins in Terragrunt Files](#image-pins-in-terragrunt-files)), and never also looked up on
@@ -551,8 +580,8 @@ These are left alone, and never looked up:
   (see [Terragrunt Inputs](#terragrunt-inputs)), or through `terraform_remote_state`;
 - the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
   directory passes, which shows or checks the module rather than deploying it;
-- a bare image tag a release sets beside the chart, in `values` or `set` (`tag = "1.2.3"`); a whole
-  image reference there is a pin of its own (see
+- a bare image tag a release sets beside the chart, in `values` or `set` (`tag = "1.2.3"`), unless an
+  `autoupdate:image` marker names its image; a whole image reference there is a pin of its own (see
   [Image References in Terraform and Terragrunt Files](#image-references-in-terraform-and-terragrunt-files));
 - a test literal another pin of the module also holds (see [Module Tests](#module-tests)).
 

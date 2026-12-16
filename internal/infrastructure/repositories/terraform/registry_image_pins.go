@@ -40,6 +40,15 @@ var (
 	// referenceDigestPattern is the only digest a pin is read with and written with.
 	referenceDigestPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 
+	// imageMarkerPattern is the comment that names the image a literal holding only a tag (and
+	// its digest) belongs to: `# autoupdate:image ghcr.io/example/app`, after the literal on its
+	// line. The name follows the comment's opening at once or after spaces.
+	imageMarkerPattern = regexp.MustCompile(`(?:#|//|/\*)\s*autoupdate:image\s+([^\s*]+)`)
+
+	// bareTagPattern is a literal holding only a tag, with an optional digest: the shape an image
+	// marker applies to.
+	bareTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(?:@sha256:[0-9a-f]{64})?$`)
+
 	// letterPattern finds a letter: an image is named by words, so a name made of digits alone
 	// -- the `11` of `"11:00"` -- names no image.
 	letterPattern = regexp.MustCompile(`[a-z]`)
@@ -80,6 +89,9 @@ type registryImagePin struct {
 	column int
 	// hold is what the hold markers after the literal on its line ask of it.
 	hold pinHold
+	// marked reports whether the literal holds only the tag and its digest, the image named by an
+	// `autoupdate:image` marker after it.
+	marked bool
 }
 
 // written returns the literal the pin is written as.
@@ -90,7 +102,10 @@ func (p *registryImagePin) written() string {
 // rewritten returns the literal with tag and digest in place of the pin's own, everything else
 // as written.
 func (p *registryImagePin) rewritten(tag, digest string) string {
-	literal := p.ref.name + ":" + tag
+	literal := tag
+	if !p.marked {
+		literal = p.ref.name + ":" + tag
+	}
 	if digest != "" {
 		literal += "@" + digest
 	}
@@ -214,9 +229,13 @@ func stringLiterals(body *hclsyntax.Body, content string) []literalString {
 	return literals
 }
 
-// registryImageDependency reads one literal as an image pin.
+// registryImageDependency reads one literal as an image pin: a reference written in full, or a
+// tag an `autoupdate:image` marker names the image of.
 func registryImageDependency(content, filePath string, literal literalString) (depWithContent, bool) {
-	ref, ok := parseImageReference(literal.value)
+	ref, marked, ok := markedImageReference(content, filePath, literal)
+	if !ok {
+		ref, ok = parseImageReference(literal.value)
+	}
 	if !ok || (ref.tag == "" && ref.digest == "") {
 		return depWithContent{}, false
 	}
@@ -239,6 +258,7 @@ func registryImageDependency(content, filePath string, literal literalString) (d
 		start:   literal.start,
 		column:  literal.start - lineStart,
 		hold:    holdOn(content, literal.end),
+		marked:  marked,
 	}
 	return depWithContent{
 		Dependency: entities.Dependency{
@@ -255,6 +275,37 @@ func registryImageDependency(content, filePath string, literal literalString) (d
 		Hold:        pin.hold,
 		Image:       pin,
 	}, true
+}
+
+// markedImageReference reads a literal holding only a tag, and its digest, as the image an
+// `autoupdate:image` marker after it on its line names. The marker belongs to the literal just
+// before it: one with another string between them names another literal's image. A marker
+// whose name is not an image name, or that carries a tag or a digest of its own, is logged and
+// read as naming nothing.
+func markedImageReference(content, filePath string, literal literalString) (imageReference, bool, bool) {
+	if !bareTagPattern.MatchString(literal.value) || literal.end < 0 || literal.end > len(content) {
+		return imageReference{}, false, false
+	}
+	// The literal's closing quote is not between it and its marker.
+	rest := strings.TrimPrefix(content[literal.end:], `"`)
+	if newline := strings.IndexByte(rest, '\n'); newline >= 0 {
+		rest = rest[:newline]
+	}
+	match := imageMarkerPattern.FindStringSubmatchIndex(rest)
+	if match == nil || strings.Contains(rest[:match[0]], `"`) {
+		return imageReference{}, false, false
+	}
+
+	marker := rest[match[2]:match[3]]
+	named, ok := parseImageReference(marker)
+	if !ok || named.tag != "" || named.digest != "" {
+		logger.Warnf("[terraform] %s:%d: the marker `autoupdate:image %s` does not name an image without a "+
+			"tag or a digest; leaving %q", filePath, literal.line, marker, literal.value)
+		return imageReference{}, false, false
+	}
+
+	named.tag, named.digest, _ = strings.Cut(literal.value, "@")
+	return named, true, true
 }
 
 // logNotVersioned says that a reference's tag is not a version. A floating tag, or the tag of
