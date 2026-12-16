@@ -100,30 +100,27 @@ func (u *UpdaterRepository) CreateUpdatePRs(
 ) ([]entities.PullRequest, error) {
 	logger.Infof("[dockerfile] Scanning %s/%s for Dockerfile base images", repo.Organization, repo.Name)
 
-	allRefs := scanAllDockerfiles(ctx, provider, repo)
-	if len(allRefs) == 0 {
+	files := remoteReadDockerfiles(ctx, provider, repo)
+	if len(files) == 0 {
 		return []entities.PullRequest{}, nil
 	}
 
-	upgrades := determineUpgrades(ctx, allRefs, opts.AllowMajorUpdates)
-	if len(upgrades) == 0 {
-		logger.Infof("[dockerfile] %s/%s: all Dockerfile base images up to date", repo.Organization, repo.Name)
+	plan := determinePlan(ctx, files, opts.AllowMajorUpdates)
+	if plan.empty() {
+		logger.Infof("[dockerfile] %s/%s: all Dockerfile base images and apt pins up to date",
+			repo.Organization, repo.Name)
 		return []entities.PullRequest{}, nil
 	}
 
-	logger.Infof("[dockerfile] %s/%s: found %d image(s) to upgrade", repo.Organization, repo.Name, len(upgrades))
+	logger.Infof("[dockerfile] %s/%s: found %d image(s) and %d apt package(s) to upgrade",
+		repo.Organization, repo.Name, len(plan.images), len(plan.apt))
 
 	if opts.DryRun {
-		for _, up := range upgrades {
-			logger.Infof(
-				"[dockerfile] [DRY RUN] Would upgrade %s: %s -> %s in %s",
-				up.parsed.FullName(), up.dep.CurrentVer, up.newTag, up.dep.FilePath,
-			)
-		}
+		plan.logDryRun()
 		return []entities.PullRequest{}, nil
 	}
 
-	return createUpgradePR(ctx, provider, repo, opts, upgrades, allRefs)
+	return createPlanPR(ctx, provider, repo, opts, plan, files)
 }
 
 // ApplyUpdates implements repositories.LocalUpdater for the clone-based pipeline.
@@ -139,68 +136,80 @@ func (u *UpdaterRepository) ApplyUpdates(
 	logger.Infof("[dockerfile] Scanning local clone of %s/%s for Dockerfile base images",
 		repo.Organization, repo.Name)
 
-	allRefs := localScanAllDockerfiles(repoDir, opts.PathScope)
-	if len(allRefs) == 0 {
+	files := localReadDockerfiles(repoDir, opts.PathScope)
+	if len(files) == 0 {
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
 
-	upgrades := determineUpgrades(ctx, allRefs, opts.AllowMajorUpdates)
-	if len(upgrades) == 0 {
+	plan := determinePlan(ctx, files, opts.AllowMajorUpdates)
+	if plan.empty() {
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
 
-	logger.Infof("[dockerfile] %s/%s: found %d image(s) to upgrade (local)",
-		repo.Organization, repo.Name, len(upgrades))
+	logger.Infof("[dockerfile] %s/%s: found %d image(s) and %d apt package(s) to upgrade (local)",
+		repo.Organization, repo.Name, len(plan.images), len(plan.apt))
 
-	fileChanges := applyUpgrades(upgrades, allRefs)
+	fileChanges := planFileChanges(files, plan)
 	if err := support.WriteFileChanges(repoDir, fileChanges); err != nil {
 		return nil, err
 	}
 
-	support.LocalDependencyChangelogUpdate(repoDir, dependencyChanges(upgrades))
+	support.LocalDependencyChangelogUpdate(repoDir, plan.dependencyChanges())
 
 	return &repositories.LocalUpdateResult{
-		BranchName:    generateBranchName(upgrades),
-		CommitMessage: generateCommitMessage(upgrades),
-		PRTitle:       generatePRTitle(upgrades),
-		PRDescription: generatePRDescription(upgrades),
+		BranchName:    plan.branchName(),
+		CommitMessage: plan.commitMessage(),
+		PRTitle:       plan.title(),
+		PRDescription: plan.description(),
 	}, nil
 }
 
 // localScanAllDockerfiles walks the local filesystem for the Dockerfiles scope includes
 // and parses them for base image references. A Dockerfile outside the scope is never read.
 func localScanAllDockerfiles(repoDir string, scope entities.PathScope) []imageRef {
-	var allRefs []imageRef
+	return scanImageRefs(localReadDockerfiles(repoDir, scope))
+}
 
+// localReadDockerfiles reads the Dockerfiles scope includes from the local
+// filesystem. A Dockerfile outside the scope is never read.
+func localReadDockerfiles(repoDir string, scope entities.PathScope) []dockerfileSource {
 	files, err := support.WalkFilesByPredicate(repoDir, isDockerfilePath)
 	if err != nil {
 		logger.Warnf("[dockerfile] Failed to walk Dockerfile files: %v", err)
 		return nil
 	}
 
+	var sources []dockerfileSource
 	for _, relPath := range scope.Filter(files) {
 		data, readErr := os.ReadFile(filepath.Join(repoDir, relPath))
 		if readErr != nil {
 			logger.Warnf("[dockerfile] Failed to read %s: %v", relPath, readErr)
 			continue
 		}
-
-		refs := scanDockerfile(string(data), relPath)
-		allRefs = append(allRefs, refs...)
+		sources = append(sources, dockerfileSource{path: relPath, content: string(data)})
 	}
 
+	return sources
+}
+
+// scanImageRefs parses every Dockerfile for base image references.
+func scanImageRefs(files []dockerfileSource) []imageRef {
+	var allRefs []imageRef
+	for _, file := range files {
+		allRefs = append(allRefs, scanDockerfile(file.content, file.path)...)
+	}
 	return allRefs
 }
 
 // --- scanning ---
 
-func scanAllDockerfiles(
+// remoteReadDockerfiles reads every Dockerfile of a repository through the
+// provider API.
+func remoteReadDockerfiles(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
 	repo entities.Repository,
-) []imageRef {
-	var allRefs []imageRef
-
+) []dockerfileSource {
 	// List files that might be Dockerfiles. The provider's ListFiles accepts
 	// an extension/pattern. We search for "Dockerfile" as a name pattern.
 	files, err := provider.ListFiles(ctx, repo, "Dockerfile")
@@ -209,6 +218,7 @@ func scanAllDockerfiles(
 		return nil
 	}
 
+	var sources []dockerfileSource
 	for _, f := range files {
 		if f.IsDir || !isDockerfilePath(f.Path) {
 			continue
@@ -219,12 +229,10 @@ func scanAllDockerfiles(
 			logger.Warnf("[dockerfile] Failed to read %s: %v", f.Path, contentErr)
 			continue
 		}
-
-		refs := scanDockerfile(content, f.Path)
-		allRefs = append(allRefs, refs...)
+		sources = append(sources, dockerfileSource{path: f.Path, content: content})
 	}
 
-	return allRefs
+	return sources
 }
 
 // isDockerfilePath returns true if the file path looks like a Dockerfile.
@@ -485,30 +493,41 @@ func continuesReference(char byte) bool {
 // --- upgrade application ---
 
 func applyUpgrades(tasks []upgradeTask, allRefs []imageRef) []entities.FileChange {
-	// Build file content map from refs
-	fileContent := make(map[string]string)
+	return planFileChanges(filesOfRefs(allRefs), dockerfilePlan{images: tasks})
+}
+
+// filesOfRefs recovers the Dockerfiles a set of references was scanned from.
+func filesOfRefs(allRefs []imageRef) []dockerfileSource {
+	seen := make(map[string]bool)
+	var files []dockerfileSource
 	for _, ref := range allRefs {
-		if _, ok := fileContent[ref.dep.FilePath]; !ok {
-			fileContent[ref.dep.FilePath] = ref.fileContent
+		if !seen[ref.dep.FilePath] {
+			seen[ref.dep.FilePath] = true
+			files = append(files, dockerfileSource{path: ref.dep.FilePath, content: ref.fileContent})
 		}
 	}
+	return files
+}
 
-	// Apply each upgrade
-	for _, t := range tasks {
+// planFileChanges applies a plan to the Dockerfiles it was made from and
+// returns the files it changed. The apt pins are rewritten first, by the
+// offsets the scan found them at; the base images after, by their text.
+func planFileChanges(files []dockerfileSource, plan dockerfilePlan) []entities.FileChange {
+	fileContent := make(map[string]string, len(files))
+	originalContent := make(map[string]string, len(files))
+	for _, file := range files {
+		fileContent[file.path] = file.content
+		originalContent[file.path] = file.content
+	}
+
+	applyAptUpgrades(fileContent, plan.apt)
+
+	for _, t := range plan.images {
 		content, ok := fileContent[t.dep.FilePath]
 		if !ok {
 			continue
 		}
-		content = replaceRef(content, t.currentRef(), t.newRef())
-		fileContent[t.dep.FilePath] = content
-	}
-
-	// Collect only changed files
-	originalContent := make(map[string]string)
-	for _, ref := range allRefs {
-		if _, ok := originalContent[ref.dep.FilePath]; !ok {
-			originalContent[ref.dep.FilePath] = ref.fileContent
-		}
+		fileContent[t.dep.FilePath] = replaceRef(content, t.currentRef(), t.newRef())
 	}
 
 	var changes []entities.FileChange
@@ -535,20 +554,33 @@ func createUpgradePR(
 	upgrades []upgradeTask,
 	allRefs []imageRef,
 ) ([]entities.PullRequest, error) {
-	branchName := generateBranchName(upgrades)
+	return createPlanPR(ctx, provider, repo, opts, dockerfilePlan{images: upgrades}, filesOfRefs(allRefs))
+}
+
+// createPlanPR pushes a plan's changes through the provider API and opens its
+// pull request.
+func createPlanPR(
+	ctx context.Context,
+	provider repositories.ProviderRepository,
+	repo entities.Repository,
+	opts entities.UpdateOptions,
+	plan dockerfilePlan,
+	files []dockerfileSource,
+) ([]entities.PullRequest, error) {
+	branchName := plan.branchName()
 	if support.PullRequestOpen(ctx, provider, repo, updaterName, branchName) {
 		return []entities.PullRequest{}, nil
 	}
 
-	fileChanges := applyUpgrades(upgrades, allRefs)
-	fileChanges = appendChangelogEntry(ctx, provider, repo, upgrades, fileChanges)
+	fileChanges := planFileChanges(files, plan)
+	fileChanges = support.RemoteChangelogChanges(ctx, provider, repo, plan.changelogEntries(), fileChanges)
 
 	return support.PushChangesAndOpenPullRequest(ctx, provider, repo, opts, support.BranchPullRequest{
 		LogPrefix:     updaterName,
 		BranchName:    branchName,
-		Title:         generatePRTitle(upgrades),
-		Description:   generatePRDescription(upgrades),
-		CommitMessage: generateCommitMessage(upgrades),
+		Title:         plan.title(),
+		Description:   plan.description(),
+		CommitMessage: plan.commitMessage(),
 		Changes:       fileChanges,
 	})
 }

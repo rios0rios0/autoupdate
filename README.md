@@ -41,7 +41,7 @@ A self-hosted Dependabot alternative that automatically discovers repositories, 
 | Ruby           | `Gemfile`, `*.gemspec`                 | Runs `bundle update`, raising the pessimistic (`~>`) constraints in `Gemfile` past a major when one resolves, and bumps `.ruby-version`                          |
 | Java           | `build.gradle`, `pom.xml`              | Upgrades dependencies through Gradle or Maven, whichever the repository builds with                                                                              |
 | C#             | `*.csproj`, `*.sln`                    | Upgrades NuGet package references                                                                                                                                |
-| Dockerfile     | `Dockerfile`                           | Upgrades base image tags, verifying each against the registry, and re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to      |
+| Dockerfile     | `Dockerfile`                           | Upgrades base image tags, verifying each against the registry, re-pins the `@sha256:` digest of a digest-pinned image to the one the new tag resolves to, and moves `apt-get install package=version` pins -- see [apt Package Pins in Dockerfiles](#apt-package-pins-in-dockerfiles) |
 | Pipeline/CI    | pipeline YAML                          | Upgrades pinned action refs (`uses: owner/repo@v4`, whose tags are always read from GitHub, wherever the workflow is hosted) and language versions in `.github/workflows/`, `azure-devops/`, `azure-pipelines.yml` and `.azure-pipelines.yml` |
 
 Scans cover everything the repository commits, including hidden directories such as `.github/` and
@@ -102,6 +102,82 @@ The language updaters (Go, Python, JavaScript, Java, C#, Ruby) also refresh the 
 runtime in a `Dockerfile`. They do that inside the generated upgrade script, which does not talk to a
 registry, so they skip digest-pinned clauses and leave them to the Dockerfile updater -- which runs
 against the same branch in batch mode.
+
+## apt Package Pins in Dockerfiles
+
+The Dockerfile updater also moves the Debian and Ubuntu packages a `RUN` instruction installs at a
+fixed version:
+
+```dockerfile
+FROM debian:bookworm-slim
+
+ARG TOOL_VERSION=5:1.9.0-1~debian.12~bookworm
+
+RUN echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/vendor.gpg] https://packages.example.com/debian bookworm stable" \
+      > /etc/apt/sources.list.d/vendor.list \
+ && apt-get update \
+ && apt-get install -y --no-install-recommends \
+      tool-cli=${TOOL_VERSION} \
+      curl=7.88.1-10+deb12u5
+```
+
+A pin is a `package=version` argument of `apt-get install` or `apt install`, on one line or across
+`\` continuations and `&&` chains. When the version is an `ARG`, the `ARG` default is rewritten, and only
+when every use of that `ARG` is a pin of the same package.
+
+The new version is read from the package indexes of the sources the pin can come from:
+
+- the `deb` lines the Dockerfile itself writes into `/etc/apt/sources.list` or
+  `/etc/apt/sources.list.d/` with `echo`, `printf` or `tee`, and simple deb822 `.sources` text written
+  the same way;
+- the base distribution's own archive (release, `-updates` and `-security` suites), only when the
+  base image is an official `debian` or `ubuntu` image whose tag names one release, such as
+  `debian:bookworm-slim`, `debian:12` or `ubuntu:24.04`.
+
+`$(dpkg --print-architecture)`, `$(lsb_release -cs)` and `$(. /etc/os-release && echo "$VERSION_CODENAME")`
+are the only command substitutions read, and the release codename only when the base image fixes it.
+
+A pin is attributed to the one source that publishes the version it is on. When no source does (a
+distribution archive keeps only its current version) and the base image fixes every source of the
+stage, it is attributed to the one source that publishes the package. It then moves to the newest
+version, by dpkg's ordering, that the source publishes for **every target architecture**: the
+`arch=` list of the source when it is literal, otherwise the stage's `FROM --platform=linux/<arch>`
+when it is literal, otherwise both `amd64` and `arm64`, since a Dockerfile may be built for either.
+A pre-release (an upstream version with `~rc`, `~beta`, `~alpha` and the like) is never a target unless
+the pin is on one already; the `~` of a stable update such as `~deb12u1` is not read as one.
+The version is written exactly as the index spells it, epoch included. Indexes are read over HTTPS
+(an `http://` source is read from the same host over HTTPS) and checked against the checksums of the
+suite's `InRelease` or `Release` file; signatures are not verified, and neither `apt` nor Docker is run.
+
+A pin only moves forwards, a new major (the leading number of the upstream version, or a new
+epoch) follows `allow_major_updates`, and the hold markers work as for chart and image pins: a comment
+holding `autoupdate:hold` or `autoupdate:hold-major` on the pin's line or on the comment lines directly
+above it. For an `ARG` pin, the comment lines above the `ARG` count too. A marker at the end of a pin's
+line works only on the last line of the `RUN`: on a continued line the shell comment would swallow the
+rest of the command, so use a comment line above the pin there.
+
+```dockerfile
+RUN apt-get install -y \
+      # autoupdate:hold -- the next release drops a plugin the build uses
+      tool-cli=5:1.9.0-1~debian.12~bookworm \
+      curl=7.88.1-10+deb12u5
+```
+
+### apt Pins Left Alone
+
+These pins are logged and never rewritten:
+
+- a pin whose source cannot be told: no readable source publishes its version, or several do, or a
+  source of its stage is added in a way this updater cannot read (a variable in the `deb` line,
+  `add-apt-repository`, a `COPY` or `ADD` under `/etc/apt/`, a download into the sources directory, a
+  here-document);
+- a pin whose newest version is not published for every target architecture;
+- a quoted argument, an architecture-qualified package (`tool:arm64=1.0`), a version with a wildcard
+  or a shell expansion other than a whole `ARG`, and an install with `-t`/`--target-release` or
+  `-a`/`--host-architecture`;
+- an `ARG` that is used for anything other than one package's pins;
+- `apt` commands in a here-document or an exec-form `RUN`, and every pin of a Dockerfile that changes the
+  escape character.
 
 ## Image Pins in Terragrunt Files
 
