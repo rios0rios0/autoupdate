@@ -657,7 +657,7 @@ func runUpdatersOnBranch(
 			}
 			logger.Errorf("[%s] Failed to apply updates to %s/%s: %v",
 				name, repo.Organization, repo.Name, applyErr)
-			failures = append(failures, fmt.Errorf("[%s] failed to apply updates: %w", name, applyErr))
+			failure := fmt.Errorf("[%s] failed to apply updates: %w", name, applyErr)
 			if rbErr := batchCtx.RestoreSnapshot(snapshot); rbErr != nil {
 				// A failed restore leaves the worktree in an unknown state,
 				// so any subsequent updater would be building on top of a
@@ -668,8 +668,14 @@ func runUpdatersOnBranch(
 						"updater error: %v; restore error: %v",
 					name, repo.Organization, repo.Name, applyErr, rbErr,
 				)
-				return nil, failures
+				// Still one failure, the updater's, but the run's summary has to say why the
+				// updaters after it never ran and the pull request was never opened.
+				return nil, append(failures, fmt.Errorf(
+					"%w; restoring the clone failed too, so the remaining updaters were skipped "+
+						"and the pull request was not opened: %w", failure, rbErr,
+				))
 			}
+			failures = append(failures, failure)
 			continue
 		}
 

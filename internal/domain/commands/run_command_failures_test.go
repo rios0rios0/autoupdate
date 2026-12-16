@@ -3,6 +3,8 @@ package commands_test
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	logger "github.com/sirupsen/logrus"
@@ -54,7 +56,7 @@ func TestRunCommandRepositoryFailures(t *testing.T) {
 
 // TestRunCommandFailureSummary is not parallel: it swaps the standard logger's hooks, which
 // belong to the whole process.
-func TestRunCommandFailureSummary(t *testing.T) { //nolint:paralleltest // swaps the standard logger's hooks
+func TestRunCommandFailureSummary(t *testing.T) {
 	//nolint:paralleltest // swaps the standard logger's hooks
 	t.Run("should name each failed repository and its error once every repository is processed", func(t *testing.T) {
 		// given
@@ -99,6 +101,33 @@ func TestRunCommandFailureSummary(t *testing.T) { //nolint:paralleltest // swaps
 		errorMessages := messagesAt(logs, logger.ErrorLevel)
 		require.NotEmpty(t, errorMessages)
 		assert.Equal(t, `  failed to discover repos in "test-org": network error`, errorMessages[len(errorMessages)-1])
+	})
+
+	t.Run("should say why the pull request was not opened when the clone cannot be restored", func(t *testing.T) {
+		// given -- an updater that breaks the clone's index and fails, so restoring the clone fails too
+		logs := captureLogs(t)
+		t.Setenv("HOME", t.TempDir())
+		updater := doubles.NewSpyLocalUpdaterRepositoryBuilder().
+			WithUpdaterName("golang").
+			WithDetectResult(true).
+			WithApplyUpdateFn(func(repoDir string, _ entities.UpdateOptions) (*repositories.LocalUpdateResult, error) {
+				breakErr := os.WriteFile(filepath.Join(repoDir, ".git", "index"), []byte("not an index"), 0o600)
+				return nil, errors.Join(breakErr, errors.New("the package manager crashed"))
+			}).
+			BuildSpy()
+		cmd, spy := newLocalRunCommand(newBareRemoteWithBranches(t), updater)
+
+		// when
+		err := cmd.Execute(context.Background(), localRunSettings(), commands.RunOptions{})
+
+		// then
+		require.ErrorIs(t, err, commands.ErrRunFailed)
+		assert.Empty(t, spy.PRInputs)
+		errorMessages := messagesAt(logs, logger.ErrorLevel)
+		require.NotEmpty(t, errorMessages)
+		assert.Contains(t, errorMessages[len(errorMessages)-1],
+			"  org/repo: [golang] failed to apply updates: the package manager crashed; restoring the clone "+
+				"failed too, so the remaining updaters were skipped and the pull request was not opened: ")
 	})
 
 	//nolint:paralleltest // swaps the standard logger's hooks
