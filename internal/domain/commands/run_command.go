@@ -28,6 +28,11 @@ import (
 // limits or local disk. Set concurrency to 1 to restore sequential processing.
 const defaultRepoConcurrency = 4
 
+// ErrRunFailed is returned by RunCommand.Execute when something failed: a repository it could
+// not update, or an organization or a provider it could not reach. A failure never stops the
+// run; it is returned once every repository has been processed, so the process exits non-zero.
+var ErrRunFailed = errors.New("the run failed")
+
 // Run is the interface for the run command (batch mode).
 type Run interface {
 	Execute(ctx context.Context, settings *entities.Settings, opts RunOptions) error
@@ -65,7 +70,8 @@ func NewRunCommand(
 	}
 }
 
-// Execute runs the full update cycle using the provided configuration.
+// Execute runs the full update cycle using the provided configuration. It returns ErrRunFailed
+// when anything failed, after listing every failure.
 func (it *RunCommand) Execute(
 	ctx context.Context,
 	settings *entities.Settings,
@@ -82,7 +88,7 @@ func (it *RunCommand) Execute(
 
 	totalPRs := 0
 	totalRepos := 0
-	totalErrors := 0
+	var failures []error
 
 	for _, provCfg := range settings.Providers {
 		if runOpts.ProviderName != "" && provCfg.Type != runOpts.ProviderName {
@@ -92,14 +98,30 @@ func (it *RunCommand) Execute(
 		prs, repos, errs := it.processProvider(ctx, provCfg, settings, runOpts, cache)
 		totalPRs += prs
 		totalRepos += repos
-		totalErrors += errs
+		failures = append(failures, errs...)
 	}
 
 	logger.Infof(
 		"Run complete: %d repos processed, %d PRs created, %d errors",
-		totalRepos, totalPRs, totalErrors,
+		totalRepos, totalPRs, len(failures),
 	)
-	return nil
+	return reportRunFailures(failures)
+}
+
+// reportRunFailures lists the run's failures at its end, each naming the repository it happened
+// in (or the organization or provider, when the run never reached a repository), and returns
+// ErrRunFailed when there is any. Each one was logged when it happened too, but in the middle of a
+// long log; this is the list someone reads when the job is red.
+func reportRunFailures(failures []error) error {
+	if len(failures) == 0 {
+		return nil
+	}
+
+	logger.Error("Failures in this run:")
+	for _, failure := range failures {
+		logger.Errorf("  %v", failure)
+	}
+	return fmt.Errorf("%w with %d error(s)", ErrRunFailed, len(failures))
 }
 
 // newRunSharedCache creates the cache the run shares between its repositories (see
@@ -124,23 +146,25 @@ func removeRunSharedCache(cache *support.SharedCache) {
 	}
 }
 
-// processProvider initializes a single provider and processes all its organizations.
+// processProvider initializes a single provider and processes all its organizations. It returns
+// the pull requests it opened, the repositories it processed, and its failures.
 func (it *RunCommand) processProvider(
 	ctx context.Context,
 	provCfg entities.ProviderConfig,
 	settings *entities.Settings,
 	runOpts RunOptions,
 	cache *support.SharedCache,
-) (int, int, int) {
+) (int, int, []error) {
 	provider, err := it.providerRegistry.Get(provCfg.Type, provCfg.Token)
 	if err != nil {
 		logger.Errorf("Failed to initialize provider %q: %v", provCfg.Type, err)
-		return 0, 0, 1
+		return 0, 0, []error{fmt.Errorf("failed to initialize provider %q: %w", provCfg.Type, err)}
 	}
 
 	logger.Infof("Processing provider: %s", provider.Name())
 
-	totalPRs, totalRepos, totalErrors := 0, 0, 0
+	totalPRs, totalRepos := 0, 0
+	var failures []error
 	for _, org := range provCfg.Organizations {
 		if runOpts.OrgOverride != "" && org != runOpts.OrgOverride {
 			continue
@@ -149,13 +173,15 @@ func (it *RunCommand) processProvider(
 		prs, repos, errs := it.processOrganization(ctx, provider, org, settings, runOpts, cache)
 		totalPRs += prs
 		totalRepos += repos
-		totalErrors += errs
+		failures = append(failures, errs...)
 	}
 
-	return totalPRs, totalRepos, totalErrors
+	return totalPRs, totalRepos, failures
 }
 
-// processOrganization discovers repositories in an organization and processes each one.
+// processOrganization discovers repositories in an organization and processes each one. It
+// returns the pull requests it opened, the repositories it processed, and its failures, each
+// named after the repository it happened in.
 func (it *RunCommand) processOrganization(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
@@ -163,13 +189,13 @@ func (it *RunCommand) processOrganization(
 	settings *entities.Settings,
 	runOpts RunOptions,
 	cache *support.SharedCache,
-) (int, int, int) {
+) (int, int, []error) {
 	logger.Infof("Discovering repositories in %q...", org)
 
 	repos, discoverErr := provider.DiscoverRepositories(ctx, org)
 	if discoverErr != nil {
 		logger.Errorf("Failed to discover repos in %q: %v", org, discoverErr)
-		return 0, 0, 1
+		return 0, 0, []error{fmt.Errorf("failed to discover repos in %q: %w", org, discoverErr)}
 	}
 
 	repos = filterRepositories(repos, settings)
@@ -183,14 +209,16 @@ func (it *RunCommand) processOrganization(
 	// Repository processing is independent and I/O-bound (clone + remote API
 	// calls), so repos are processed concurrently with a bounded worker pool.
 	// Each repo clones into its own temp directory, the shared provider/updater
-	// instances are stateless, and the aggregate counters are guarded by a
-	// mutex, so the fan-out is safe. Per-repo failures are counted (not
-	// propagated) to preserve the "continue on error" behavior, so the
-	// goroutines never return an error and Wait cannot fail.
+	// instances are stateless, and the aggregate accumulators are guarded by a
+	// mutex, so the fan-out is safe. Per-repo failures are collected (not
+	// returned to the group) to preserve the "continue on error" behavior: one
+	// repository failing never stops the others, so the goroutines never return
+	// an error and Wait cannot fail. Execute reports them once every repository
+	// has been processed.
 	var (
-		mu          sync.Mutex
-		totalPRs    int
-		totalErrors int
+		mu       sync.Mutex
+		totalPRs int
+		failures []error
 	)
 
 	var group errgroup.Group
@@ -200,14 +228,16 @@ func (it *RunCommand) processOrganization(
 			prs, errs := it.processRepository(ctx, provider, repo, settings, runOpts, cache)
 			mu.Lock()
 			totalPRs += len(prs)
-			totalErrors += errs
+			for _, err := range errs {
+				failures = append(failures, fmt.Errorf("%s: %w", entities.RepoKey(repo), err))
+			}
 			mu.Unlock()
 			return nil
 		})
 	}
 	_ = group.Wait()
 
-	return totalPRs, len(repos), totalErrors
+	return totalPRs, len(repos), failures
 }
 
 // logRepositoriesFound reports how many repositories the run found in an organization and,
@@ -326,6 +356,9 @@ type applicableUpdater struct {
 // Updaters that implement LocalUpdater get the clone-based pipeline (clone once,
 // branch per updater, signed commit, transport-detected push).
 // Legacy updaters fall back to CreateUpdatePRs.
+//
+// It returns the pull requests it opened and its failures, which do not name the
+// repository: the caller does.
 func (it *RunCommand) processRepository(
 	ctx context.Context,
 	provider repositories.ProviderRepository,
@@ -333,24 +366,26 @@ func (it *RunCommand) processRepository(
 	settings *entities.Settings,
 	runOpts RunOptions,
 	cache *support.SharedCache,
-) ([]entities.PullRequest, int) {
+) ([]entities.PullRequest, []error) {
 	// The repository's own configuration is the last layer. It is folded onto a copy, not
 	// through the shared settings: this runs inside the per-organization fan-out, so a
 	// layer that wrote through would leak one repository's configuration into another's.
 	settings = loadRepoSettings(ctx, provider, repo, settings)
 	if settings == nil {
-		return nil, 0
+		return nil, nil
 	}
 
 	localUpdaters, legacyUpdaters := it.collectApplicableUpdaters(ctx, provider, repo, settings, runOpts)
 
-	var allPRs []entities.PullRequest
-	errorCount := 0
+	var (
+		allPRs   []entities.PullRequest
+		failures []error
+	)
 
 	if len(localUpdaters) > 0 {
 		prs, errs := it.processLocalUpdaters(ctx, provider, repo, settings, localUpdaters, cache)
 		allPRs = append(allPRs, prs...)
-		errorCount += errs
+		failures = append(failures, errs...)
 	}
 
 	for _, au := range legacyUpdaters {
@@ -360,7 +395,7 @@ func (it *RunCommand) processRepository(
 				"[%s] Failed to update %s/%s: %v",
 				au.updater.Name(), repo.Organization, repo.Name, err,
 			)
-			errorCount++
+			failures = append(failures, fmt.Errorf("[%s] failed to update: %w", au.updater.Name(), err))
 			continue
 		}
 
@@ -370,7 +405,7 @@ func (it *RunCommand) processRepository(
 		allPRs = append(allPRs, prs...)
 	}
 
-	return allPRs, errorCount
+	return allPRs, failures
 }
 
 // collectApplicableUpdaters partitions detected updaters into local and legacy groups.
@@ -445,19 +480,19 @@ func (it *RunCommand) processLocalUpdaters(
 	settings *entities.Settings,
 	updaters []applicableUpdater,
 	cache *support.SharedCache,
-) ([]entities.PullRequest, int) {
+) ([]entities.PullRequest, []error) {
 	passes := planPullRequestPasses(settings, repo, updaters, time.Now())
 
 	if allDryRun(updaters) {
 		logAggregateDryRun(updaters, repo, passes)
-		return nil, 0
+		return nil, nil
 	}
 
 	// Same-day idempotency: short-circuit before touching git if every pull
 	// request this run would open already exists for the target branch on this day.
 	pending, open := pendingPullRequestPasses(ctx, provider, repo, passes)
 	if len(pending) == 0 {
-		return nil, 0
+		return nil, nil
 	}
 
 	// The clone base ref and the PR target ref must match so the aggregate
@@ -476,7 +511,7 @@ func (it *RunCommand) processLocalUpdaters(
 	if err != nil {
 		logger.Errorf("[autoupdate] Failed to prepare a workspace for %s/%s: %v",
 			repo.Organization, repo.Name, err)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to prepare a workspace: %w", err)}
 	}
 	// The run's shared cache is the one thing a repository leaves behind on purpose,
 	// so it is weighed against the disk once the repository is done -- after its
@@ -497,7 +532,7 @@ func (it *RunCommand) processLocalUpdaters(
 	)
 	if err != nil {
 		logger.Errorf("Failed to clone %s/%s: %v", repo.Organization, repo.Name, err)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to clone: %w", err)}
 	}
 
 	// Drop the dated branches left behind by earlier runs, closing their pull requests,
@@ -577,6 +612,8 @@ func removeRepositoryWorkspace(workspace *support.RepositoryWorkspace, repo enti
 // the repository's own, which is removed together with the clone -- except the
 // Go caches, which go into the run's shared cache, held while the updater runs so
 // it is never emptied under a go command (see applyLocalUpdater).
+//
+// It returns what the updaters applied and the failures it met, one per failing updater.
 func runUpdatersOnBranch(
 	ctx context.Context,
 	batchCtx *gitlocal.BatchGitContext,
@@ -585,16 +622,18 @@ func runUpdatersOnBranch(
 	updaters []applicableUpdater,
 	provider repositories.ProviderRepository,
 	repo entities.Repository,
-) ([]appliedUpdaterResult, int) {
+) ([]appliedUpdaterResult, []error) {
 	snapshot, err := batchCtx.HeadHash()
 	if err != nil {
 		logger.Errorf("[autoupdate] Failed to resolve HEAD for %s/%s: %v",
 			repo.Organization, repo.Name, err)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to resolve HEAD: %w", err)}
 	}
 
-	var applied []appliedUpdaterResult
-	errorCount := 0
+	var (
+		applied  []appliedUpdaterResult
+		failures []error
+	)
 
 	for _, au := range updaters {
 		name := au.updater.Name()
@@ -618,7 +657,7 @@ func runUpdatersOnBranch(
 			}
 			logger.Errorf("[%s] Failed to apply updates to %s/%s: %v",
 				name, repo.Organization, repo.Name, applyErr)
-			errorCount++
+			failures = append(failures, fmt.Errorf("[%s] failed to apply updates: %w", name, applyErr))
 			if rbErr := batchCtx.RestoreSnapshot(snapshot); rbErr != nil {
 				// A failed restore leaves the worktree in an unknown state,
 				// so any subsequent updater would be building on top of a
@@ -629,7 +668,7 @@ func runUpdatersOnBranch(
 						"updater error: %v; restore error: %v",
 					name, repo.Organization, repo.Name, applyErr, rbErr,
 				)
-				return nil, errorCount
+				return nil, failures
 			}
 			continue
 		}
@@ -661,18 +700,18 @@ func runUpdatersOnBranch(
 				"[%s] failed to advance snapshot for %s/%s: %v",
 				name, repo.Organization, repo.Name, snapErr,
 			)
-			errorCount++
-			return nil, errorCount
+			return nil, append(failures, fmt.Errorf("[%s] failed to advance snapshot: %w", name, snapErr))
 		}
 		snapshot = newSnap
 	}
 
-	return applied, errorCount
+	return applied, failures
 }
 
 // commitPushAndOpenPR flattens the snapshot chain back into the worktree,
 // builds the aggregate commit/PR text, signs and pushes the single commit,
-// and opens the consolidated pull request for the pass.
+// and opens the consolidated pull request for the pass. It returns the pull
+// request, or the failure that kept it from being opened.
 func (it *RunCommand) commitPushAndOpenPR(
 	ctx context.Context,
 	batchCtx *gitlocal.BatchGitContext,
@@ -683,18 +722,18 @@ func (it *RunCommand) commitPushAndOpenPR(
 	pass pullRequestPass,
 	applied []appliedUpdaterResult,
 	updaters []applicableUpdater,
-) (*entities.PullRequest, int) {
+) (*entities.PullRequest, []error) {
 	if flattenErr := batchCtx.FlattenToWorktree(); flattenErr != nil {
 		logger.Errorf("[autoupdate] Failed to flatten worktree for %s/%s: %v",
 			repo.Organization, repo.Name, flattenErr)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to flatten worktree: %w", flattenErr)}
 	}
 
 	if pass.entry != nil {
 		if scopeErr := verifySeparatePullRequest(batchCtx, pass); scopeErr != nil {
 			logger.Errorf("[autoupdate] %s/%s: not opening the %s pull request: %v",
 				repo.Organization, repo.Name, pass.label(), scopeErr)
-			return nil, 1
+			return nil, []error{fmt.Errorf("not opening the %s pull request: %w", pass.label(), scopeErr)}
 		}
 	}
 
@@ -705,12 +744,12 @@ func (it *RunCommand) commitPushAndOpenPR(
 	if pushErr != nil {
 		logger.Errorf("[autoupdate] Failed to commit/push for %s/%s: %v",
 			repo.Organization, repo.Name, pushErr)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to commit/push %s: %w", branchName, pushErr)}
 	}
 	if !pushed {
 		logger.Infof("[autoupdate] %s/%s: no net changes after apply, skipping PR",
 			repo.Organization, repo.Name)
-		return nil, 0
+		return nil, nil
 	}
 
 	pr, createErr := provider.CreatePullRequest(ctx, repo, entities.PullRequestInput{
@@ -727,7 +766,9 @@ func (it *RunCommand) commitPushAndOpenPR(
 	if createErr != nil {
 		logger.Errorf("[autoupdate] Failed to create PR for %s/%s: %v (branch %s was pushed and has no pull request)",
 			repo.Organization, repo.Name, createErr, branchName)
-		return nil, 1
+		return nil, []error{fmt.Errorf(
+			"failed to create PR (branch %s was pushed and has no pull request): %w", branchName, createErr,
+		)}
 	}
 
 	logger.Infof("[autoupdate] Created PR #%d for %s/%s: %s",
@@ -737,7 +778,7 @@ func (it *RunCommand) commitPushAndOpenPR(
 		logger.Warnf("[autoupdate] Failed to switch back to default branch: %v", switchErr)
 	}
 
-	return pr, 0
+	return pr, nil
 }
 
 // buildAggregateBranchName returns the deterministic consolidated branch name for a

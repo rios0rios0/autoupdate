@@ -803,6 +803,10 @@ your own checkout once, with your own caches.
 
 ### CI/CD Integration (Cronjob)
 
+`autoupdate run` exits non-zero when anything failed, so the scheduled job turns red instead of
+hiding a broken repository. A failing repository does not stop the others: the run processes every
+repository, then lists each failure at the end of its log.
+
 ```yaml
 # GitHub Actions example
 name: Dependency Updates
@@ -915,11 +919,13 @@ update:
 
 ### `autoupdate [path]`
 
-Standalone local mode -- update a single repository in place.
+Standalone local mode -- update a single repository in place. Exits non-zero when the update fails.
 
 ### `autoupdate run`
 
-Batch mode -- discover and update repositories using a config file.
+Batch mode -- discover and update repositories using a config file. A repository that fails does not
+stop the others: once every repository has been processed, the run lists each failure -- the
+repository (or the organization or provider it could not reach) and its error -- and exits non-zero.
 
 | Flag            | Description                                                       |
 |-----------------|------------------------------------------------------------------|

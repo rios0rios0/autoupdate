@@ -1,9 +1,10 @@
 package controllers
 
 import (
+	"fmt"
+
 	"github.com/rios0rios0/autoupdate/internal/domain/commands"
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
-	logger "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 )
 
@@ -28,13 +29,14 @@ func (it *SelfUpdateController) AddFlags(cmd *cobra.Command) {
 	cmd.Flags().Bool("force", false, "Skip confirmation prompts")
 }
 
-func (it *SelfUpdateController) Execute(cmd *cobra.Command, _ []string) {
+// Execute runs the self-update. It returns the update's failure, so the process exits non-zero
+// when the binary could not be replaced.
+func (it *SelfUpdateController) Execute(cmd *cobra.Command, _ []string) error {
 	dryRun, _ := cmd.Flags().GetBool("dry-run")
 	force, _ := cmd.Flags().GetBool("force")
 
-	err := it.command.Execute(dryRun, force)
-	if err != nil {
-		logger.Errorf("Self-update failed: %s", err)
-		return
+	if err := it.command.Execute(dryRun, force); err != nil {
+		return fmt.Errorf("self-update failed: %w", err)
 	}
+	return nil
 }

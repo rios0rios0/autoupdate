@@ -435,7 +435,7 @@ func TestRunCommandSeparatePullRequests(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, commands.RunOptions{})
 
 		// then
-		require.NoError(t, err)
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		require.Len(t, spy.PRInputs, 1)
 		assert.Equal(t, "refs/heads/"+envBranch, spy.PRInputs[0].SourceBranch)
 		assert.Equal(t, []string{environmentFile}, changedOnBranch(t, remoteDir, envBranch))
@@ -491,7 +491,7 @@ func TestRunCommandSeparatePullRequests(t *testing.T) {
 		err := cmd.Execute(context.Background(), environmentsSettings(), commands.RunOptions{})
 
 		// then
-		require.NoError(t, err)
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		require.Len(t, spy.PRInputs, 1)
 		assert.Equal(t, "refs/heads/"+mainBranch, spy.PRInputs[0].SourceBranch)
 		_, pushed := remoteBranch(t, remoteDir, envBranch)

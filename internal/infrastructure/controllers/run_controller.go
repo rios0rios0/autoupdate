@@ -2,6 +2,7 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 
 	logger "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
@@ -13,11 +14,13 @@ import (
 // RunController handles the "run" subcommand (batch mode).
 type RunController struct {
 	command commands.Run
+	// loadConfig resolves the configuration; a test hands in one that reads no network.
+	loadConfig func(configPath string, batch bool) (*entities.Settings, error)
 }
 
 // NewRunController creates a new RunController.
 func NewRunController(command commands.Run) *RunController {
-	return &RunController{command: command}
+	return &RunController{command: command, loadConfig: findReadAndValidateConfig}
 }
 
 // GetBind returns the Cobra command metadata for the run controller.
@@ -35,8 +38,10 @@ enabled updaters against each repository.`,
 	}
 }
 
-// Execute runs the batch update mode.
-func (it *RunController) Execute(cmd *cobra.Command, _ []string) {
+// Execute runs the batch update mode. It returns a configuration it could not load, or the run's
+// failure once every repository has been processed, so the process exits non-zero when anything
+// failed.
+func (it *RunController) Execute(cmd *cobra.Command, _ []string) error {
 	ctx := context.Background()
 
 	configPath, _ := cmd.Flags().GetString("config")
@@ -47,16 +52,15 @@ func (it *RunController) Execute(cmd *cobra.Command, _ []string) {
 	updaterFilter, _ := cmd.Flags().GetString("updater")
 	concurrency, _ := cmd.Flags().GetInt("concurrency")
 
-	settings, err := findReadAndValidateConfig(configPath, true)
+	settings, err := it.loadConfig(configPath, true)
 	if err != nil {
-		logger.Errorf("failed to load config: %v", err)
-		return
+		return fmt.Errorf("failed to load config: %w", err)
 	}
 	applySkipCleanupFlag(cmd, settings)
 
 	logger.Info("Starting autoupdate run...")
 
-	if runErr := it.command.Execute(ctx, settings, commands.RunOptions{
+	return it.command.Execute(ctx, settings, commands.RunOptions{
 		DryRun:       dryRun,
 		Verbose:      verbose,
 		ProviderName: providerFilter,
@@ -64,9 +68,7 @@ func (it *RunController) Execute(cmd *cobra.Command, _ []string) {
 		UpdaterName:  updaterFilter,
 		Concurrency:  concurrency,
 		Shard:        shardFromFlags(cmd),
-	}); runErr != nil {
-		logger.Errorf("Run failed: %v", runErr)
-	}
+	})
 }
 
 // AddFlags adds the run-specific flags to the given Cobra command.

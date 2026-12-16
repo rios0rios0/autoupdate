@@ -320,15 +320,15 @@ func applyOtherEcosystems(
 	// No tooling directory and no shared cache: standalone mode keeps the operator's own
 	// package-manager caches, which support.ScriptEnv leaves in place without one.
 	applied, failures := runUpdatersOnBranch(ctx, snapshots, "", nil, others, provider, repo)
-	if failures > 0 {
-		logger.Warnf("%d updater(s) failed on %s; their partial changes were discarded", failures, repoDir)
+	if len(failures) > 0 {
+		logger.Warnf("%d updater(s) failed on %s; their partial changes were discarded", len(failures), repoDir)
 	}
 
 	if len(applied) == 0 {
 		// runUpdatersOnBranch rolls each failure back as it happens, unless the rollback
 		// itself failed; whatever that left goes now, so the branch is exactly what the
 		// dedicated upgrade pushed, if anything.
-		if failures > 0 {
+		if len(failures) > 0 {
 			if restoreErr := snapshots.RestoreSnapshot(base); restoreErr != nil {
 				return nil, restoreErr
 			}

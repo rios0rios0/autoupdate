@@ -37,8 +37,7 @@ Usage modes:
 			if len(args) == 0 {
 				return command.Help()
 			}
-			localController.Execute(command, args)
-			return nil
+			return runtimeFailure(command, localController.Execute(command, args))
 		},
 	}
 
@@ -70,8 +69,8 @@ func addSubcommands(
 			Use:   bind.Use,
 			Short: bind.Short,
 			Long:  bind.Long,
-			Run: func(command *cobra.Command, arguments []string) {
-				ctrl.Execute(command, arguments)
+			RunE: func(command *cobra.Command, arguments []string) error {
+				return runtimeFailure(command, ctrl.Execute(command, arguments))
 			},
 		}
 
@@ -96,13 +95,24 @@ func addSubcommands(
 		Short:  "Deprecated: use 'autoupdate [path]' instead",
 		Hidden: true,
 		Args:   cobra.MaximumNArgs(1),
-		Run: func(cmd *cobra.Command, args []string) {
+		RunE: func(cmd *cobra.Command, args []string) error {
 			logger.Warn("'local' was removed in 1.0.0, use 'autoupdate [path]' instead")
-			localController.Execute(cmd, args)
+			return runtimeFailure(cmd, localController.Execute(cmd, args))
 		},
 	}
 
 	rootCmd.AddCommand(localCmd)
+}
+
+// runtimeFailure hands a controller's failure to main, which logs it and exits non-zero. Cobra
+// had accepted the command line before the controller ran, so the failure is no misuse of it:
+// cobra is told not to answer it with the usage, nor to print it on top of main's log line.
+func runtimeFailure(command *cobra.Command, err error) error {
+	if err != nil {
+		command.SilenceUsage = true
+		command.SilenceErrors = true
+	}
+	return err
 }
 
 func main() {

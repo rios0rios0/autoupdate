@@ -187,60 +187,65 @@ type passContext struct {
 }
 
 // runPullRequestPasses assembles and opens the pull request of every pass, one after the other in
-// the same clone, and returns the pull requests it opened and the errors it counted.
+// the same clone, and returns the pull requests it opened and the failures it met.
 //
 // Every pass starts where the first one did: on the default branch, at the commit the clone was
-// made from, with nothing in the worktree. A pass that fails is counted and the next one still
+// made from, with nothing in the worktree. A pass that fails is recorded and the next one still
 // runs; only a clone that cannot be put back stops the rest, because the next branch would carry
 // what the failed pass left behind.
 func (it *RunCommand) runPullRequestPasses(
 	ctx context.Context, pc passContext, passes []pullRequestPass,
-) ([]entities.PullRequest, int) {
+) ([]entities.PullRequest, []error) {
 	var base plumbing.Hash
 	if len(passes) > 1 {
 		head, err := pc.batchCtx.HeadHash()
 		if err != nil {
 			logger.Errorf("[autoupdate] Failed to resolve HEAD for %s/%s: %v",
 				pc.repo.Organization, pc.repo.Name, err)
-			return nil, 1
+			return nil, []error{fmt.Errorf("failed to resolve HEAD: %w", err)}
 		}
 		base = head
 		warnDirectoryPatterns(pc.batchCtx.RepoDir(), pc.repo, passes)
 	}
 
-	var prs []entities.PullRequest
-	errorCount := 0
+	var (
+		prs      []entities.PullRequest
+		failures []error
+	)
 	for i, pass := range passes {
 		if i > 0 {
 			if err := returnToBase(pc.batchCtx, base); err != nil {
 				logger.Errorf("[autoupdate] %s/%s: could not return the clone to where it started, so the %s "+
 					"pull request and the ones after it are not assembled: %v",
 					pc.repo.Organization, pc.repo.Name, pass.label(), err)
-				errorCount++
+				failures = append(failures, fmt.Errorf(
+					"could not return the clone to where it started, so the %s pull request and the ones "+
+						"after it are not assembled: %w", pass.label(), err,
+				))
 				break
 			}
 		}
 
 		pr, errs := it.runPullRequestPass(ctx, pc, pass)
-		errorCount += errs
+		failures = append(failures, errs...)
 		if pr != nil {
 			prs = append(prs, *pr)
 		}
 	}
-	return prs, errorCount
+	return prs, failures
 }
 
 // runPullRequestPass assembles one pull request on its own branch and opens it.
 func (it *RunCommand) runPullRequestPass(
 	ctx context.Context, pc passContext, pass pullRequestPass,
-) (*entities.PullRequest, int) {
+) (*entities.PullRequest, []error) {
 	if branchErr := pc.batchCtx.CreateBranchFromDefault(pass.branch); branchErr != nil {
 		logger.Errorf("[autoupdate] Failed to create branch %s for %s/%s: %v",
 			pass.branch, pc.repo.Organization, pc.repo.Name, branchErr)
-		return nil, 1
+		return nil, []error{fmt.Errorf("failed to create branch %s: %w", pass.branch, branchErr)}
 	}
 
-	applied, errorCount := runUpdatersOnBranch(
+	applied, failures := runUpdatersOnBranch(
 		ctx, pc.batchCtx, pc.workspace.ToolingDir(), pc.cache, pass.updaters, pc.provider, pc.repo,
 	)
 	if len(applied) == 0 {
@@ -251,13 +256,13 @@ func (it *RunCommand) runPullRequestPass(
 			logger.Infof("[autoupdate] %s/%s: no updaters produced changes for the %s pull request",
 				pc.repo.Organization, pc.repo.Name, pass.label())
 		}
-		return nil, errorCount
+		return nil, failures
 	}
 
-	pr, pushErrs := it.commitPushAndOpenPR(
+	pr, pushFailures := it.commitPushAndOpenPR(
 		ctx, pc.batchCtx, pc.provider, pc.repo, pc.settings, pc.authMethods, pass, applied, pc.updaters,
 	)
-	return pr, errorCount + pushErrs
+	return pr, append(failures, pushFailures...)
 }
 
 // returnToBase puts the clone back where the repository's first pass started: on the default

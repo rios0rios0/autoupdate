@@ -1,17 +1,77 @@
 package controllers_test
 
 import (
+	"fmt"
 	"io"
+	"path/filepath"
 	"testing"
 
 	"github.com/spf13/cobra"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/rios0rios0/autoupdate/internal/domain/commands"
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
 	"github.com/rios0rios0/autoupdate/internal/infrastructure/controllers"
 	"github.com/rios0rios0/autoupdate/test/domain/commanddoubles"
 )
+
+func TestRunControllerExecute(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should return the run's failure when a repository failed", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		command := &commanddoubles.StubRunCommand{
+			ExecuteErr: fmt.Errorf("%w with 1 error(s)", commands.ErrRunFailed),
+		}
+		controller := controllers.NewRunControllerWithFetch(command, offlineFetch)
+		configPath := writeConfig(t, t.TempDir(), providerSettings)
+
+		// when
+		err := controller.Execute(newRunCommandLine(controller, configPath), nil)
+
+		// then
+		require.ErrorIs(t, err, commands.ErrRunFailed)
+		assert.Equal(t, 1, command.ExecuteCallCount)
+	})
+
+	t.Run("should return no error when the run succeeds", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		command := &commanddoubles.StubRunCommand{}
+		controller := controllers.NewRunControllerWithFetch(command, offlineFetch)
+		configPath := writeConfig(t, t.TempDir(), providerSettings)
+
+		// when
+		err := controller.Execute(newRunCommandLine(controller, configPath), nil)
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, 1, command.ExecuteCallCount)
+		require.Len(t, command.LastSettings.Providers, 1)
+		assert.Equal(t, "github", command.LastSettings.Providers[0].Type)
+	})
+
+	t.Run("should return the failure to load the configuration without starting the run", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		command := &commanddoubles.StubRunCommand{}
+		controller := controllers.NewRunControllerWithFetch(command, offlineFetch)
+		missingConfig := filepath.Join(t.TempDir(), "missing.yaml")
+
+		// when
+		err := controller.Execute(newRunCommandLine(controller, missingConfig), nil)
+
+		// then
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to load config")
+		assert.Zero(t, command.ExecuteCallCount, "nothing may run on a configuration that did not load")
+	})
+}
 
 func TestRunControllerShardFlag(t *testing.T) {
 	t.Parallel()
@@ -101,4 +161,13 @@ func newRunCommand(args ...string) (*cobra.Command, *int) {
 	cmd.SetOut(io.Discard)
 	cmd.SetErr(io.Discard)
 	return cmd, &runs
+}
+
+// newRunCommandLine is the `run` command line: the run controller's flags, and --config naming
+// configPath, so the operator's configuration in $HOME is never read.
+func newRunCommandLine(controller *controllers.RunController, configPath string) *cobra.Command {
+	cmd := &cobra.Command{Use: "run"}
+	cmd.Flags().String("config", configPath, "")
+	controller.AddFlags(cmd)
+	return cmd
 }
