@@ -1,3 +1,0 @@
-kind: 'Changed'
-body: 'changed the Go module `gitlab.com/gitlab-org/api/client-go/v3` from `v3.63.0` to `v3.68.0`'
-time: '2026-12-13T09:05:41.02414306Z'

@@ -22,6 +22,17 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-12-15
+
+### Changed
+
+- changed the Go module `gitlab.com/gitlab-org/api/client-go/v3` from `v3.63.0` to `v3.68.0`
+- changed the Go modules `github.com/rios0rios0/gitforge/v4` from `v4.9.3` to `v4.9.4`, `github.com/zclconf/go-cty` from `v1.20.0` to `v1.20.1` and `golang.org/x/crypto` from `v0.61.0` to `v0.62.0`: gitforge `v4.9.4` lists a user's private repositories to the token of another account they are shared with, such as `rios0rios0-bot`, and leaves out the repositories the user only collaborates on, so AutoUpdate on the bot's token no longer skips the private ones
+
+### Fixed
+
+- fixed the Go updater raising the `go` directive past the Go its `Dockerfile` builder image ships when the exact `golang:` tag was not published for the pinned suffix (a builder left on `golang:1.27.4-alpine3.23` while `go.mod` moved to `go 1.27.5`, failing every image build run with `GOTOOLCHAIN=local`): the builder now moves only to a tag carrying exactly the new Go version, taking the newest `-alpine3.N` that has it when the pinned Alpine release does not, and when no tag of that family has it the `Dockerfile` line is left as it is, a warning names the file and the missing tag, and the `go` directive is not raised past the Go that builder ships
+
 ## [1.8.1] - 2026-12-11
 
 ### Changed
