@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added following a Helm chart version through Terragrunt `dependency` outputs: an input read from `dependency.<name>.outputs.<output>` is followed through the dependency''s `config_path` to the `output` block of its root module and the variable it gives, whose default and Terragrunt inputs move with the chart, and an output the updater cannot follow is listed under **Not applied**'
-time: '2026-12-16T19:30:41.519599218Z'

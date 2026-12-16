@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added apt package pins to the Dockerfile updater: `apt-get install package=version` arguments and the `ARG` defaults they read move to the newest version their declared apt source, or the base distribution archive of an official `debian` or `ubuntu` image, publishes for every target architecture (`amd64` and `arm64` unless the Dockerfile names others), read from the source''s package index over HTTPS; a pin whose source cannot be told is logged and left alone, and `autoupdate:hold` and `autoupdate:hold-major` apply'
-time: '2026-12-16T19:00:58.650802818Z'
