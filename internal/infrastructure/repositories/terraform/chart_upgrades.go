@@ -312,8 +312,8 @@ func logHeldCharts(repo entities.Repository, held []heldChart) {
 	}
 }
 
-// chartPinFile names the file holding a pin, and the variable whose default it is or the
-// module call whose argument it is.
+// chartPinFile names the file holding a pin, and the variable whose default it is, the
+// module call whose argument it is, or the Terragrunt input it is written for.
 func chartPinFile(dep entities.Dependency, pin *chartPin) string {
 	switch {
 	case pin == nil:
@@ -322,6 +322,8 @@ func chartPinFile(dep entities.Dependency, pin *chartPin) string {
 		return dep.FilePath + " (`var." + pin.variable + "`)"
 	case pin.module != "":
 		return dep.FilePath + " (`module." + pin.module + "`)"
+	case pin.input != "":
+		return dep.FilePath + " (`inputs." + pin.input + "`)"
 	}
 	return dep.FilePath
 }

@@ -9,7 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
-	"github.com/rios0rios0/autoupdate/internal/domain/repositories"
 	"github.com/rios0rios0/autoupdate/internal/infrastructure/repositories/terraform"
 )
 
@@ -46,14 +45,14 @@ func literalRelease(chart, version string) string {
 func TestApplyUpdatesFollowsModuleCalls(t *testing.T) {
 	t.Parallel()
 
-	t.Run("should move the literal a module call passes, and not the default it overrides", func(t *testing.T) {
+	t.Run("should move the literal a module call passes, and the default it overrides with it", func(t *testing.T) {
 		t.Parallel()
 
 		// given
 		caller := moduleCallTo("app", "../../modules/app", `chart_version = "1.2.0"`)
 		repoDir := writeRepository(t, map[string]string{
 			"modules/app/main.tf":      chartModuleRelease(),
-			"modules/app/variables.tf": chartModuleVariables(`"1.0.0"`),
+			"modules/app/variables.tf": chartModuleVariables(`"1.2.0"`),
 			"stacks/app/main.tf":       caller,
 		})
 		index := publishing(map[string][]entities.ChartVersion{"example-chart": versions("1.0.0", "1.2.0", "1.3.0")})
@@ -69,12 +68,14 @@ func TestApplyUpdatesFollowsModuleCalls(t *testing.T) {
 			strings.Replace(caller, `"1.2.0"`, `"1.3.0"`, 1),
 			readRepositoryFile(t, repoDir, "stacks/app/main.tf"),
 		)
-		assert.Equal(t, chartModuleVariables(`"1.0.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
+		assert.Equal(t, chartModuleVariables(`"1.3.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
 		assert.Equal(t, "chore(deps): updated `example-chart` to `1.3.0`", result.PRTitle)
+		assert.Equal(t, "chore(deps): upgraded `example-chart` from `1.2.0` to `1.3.0`", result.CommitMessage)
 		assert.Contains(t, result.PRDescription,
 			"| `example-chart` | stacks/app/main.tf (`module.app`) | `1.2.0` → `1.3.0` | — |")
-		assert.NotContains(t, result.PRDescription, "modules/app/variables.tf")
-		assert.Equal(t, []string{chartRepository + " example-chart"}, index.Lookups)
+		assert.Contains(t, result.PRDescription,
+			"| `example-chart` | modules/app/variables.tf (`var.chart_version`) | `1.2.0` → `1.3.0` | — |")
+		assert.Equal(t, []string{chartRepository + " example-chart", chartRepository + " example-chart"}, index.Lookups)
 	})
 
 	t.Run("should move the default of the caller's own variable a module call passes", func(t *testing.T) {
@@ -85,7 +86,7 @@ func TestApplyUpdatesFollowsModuleCalls(t *testing.T) {
 		callerVariables := "variable \"app_chart_version\" {\n  default = \"1.2.0\"\n}\n"
 		repoDir := writeRepository(t, map[string]string{
 			"modules/app/main.tf":      chartModuleRelease(),
-			"modules/app/variables.tf": chartModuleVariables(`"1.0.0"`),
+			"modules/app/variables.tf": chartModuleVariables(`"1.2.0"`),
 			"stacks/app/main.tf":       caller,
 			"stacks/app/variables.tf":  callerVariables,
 		})
@@ -100,7 +101,7 @@ func TestApplyUpdatesFollowsModuleCalls(t *testing.T) {
 		assert.Equal(t, strings.Replace(callerVariables, `"1.2.0"`, `"1.3.0"`, 1),
 			readRepositoryFile(t, repoDir, "stacks/app/variables.tf"))
 		assert.Equal(t, caller, readRepositoryFile(t, repoDir, "stacks/app/main.tf"))
-		assert.Equal(t, chartModuleVariables(`"1.0.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
+		assert.Equal(t, chartModuleVariables(`"1.3.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
 		assert.Contains(t, result.PRDescription,
 			"| `example-chart` | stacks/app/variables.tf (`var.app_chart_version`) | `1.2.0` → `1.3.0` | — |")
 	})
@@ -202,6 +203,8 @@ func TestApplyUpdatesFollowsModuleCalls(t *testing.T) {
 }
 
 func TestApplyUpdatesReportsModuleCallsItCannotFollow(t *testing.T) {
+	// A call the scan cannot follow ends its own branch of the chain only: it is reported and
+	// left as it is, and the rest of the chain moves.
 	t.Parallel()
 
 	testCases := []struct {
@@ -244,7 +247,7 @@ func TestApplyUpdatesReportsModuleCallsItCannotFollow(t *testing.T) {
 			t.Parallel()
 
 			// given: a second call leaves the variable to the module and a third passes a
-			// literal, both of which would move if the first call did not stand in the way
+			// literal, both of which move whatever the first call sets
 			files := map[string]string{
 				"modules/app/main.tf":      chartModuleRelease(),
 				"modules/app/variables.tf": chartModuleVariables(`"1.0.0"`),
@@ -272,12 +275,12 @@ func TestApplyUpdatesReportsModuleCallsItCannotFollow(t *testing.T) {
 
 			// then
 			require.NoError(t, err)
-			assert.Equal(t, chartModuleVariables(`"1.0.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
+			assert.Equal(t, chartModuleVariables(`"1.3.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
 			assert.Equal(t, files["stacks/app/main.tf"], readRepositoryFile(t, repoDir, "stacks/app/main.tf"))
-			assert.Equal(t, files["stacks/pinned/main.tf"], readRepositoryFile(t, repoDir, "stacks/pinned/main.tf"))
+			assert.Equal(t, strings.Replace(files["stacks/pinned/main.tf"], `"1.2.0"`, `"1.3.0"`, 1),
+				readRepositoryFile(t, repoDir, "stacks/pinned/main.tf"))
 			assert.Contains(t, result.PRDescription,
 				"| `example-chart` | modules/app/main.tf (`var.chart_version`) | — | — | "+testCase.why+" |")
-			assert.Equal(t, []string{chartRepository + " other-chart"}, index.Lookups)
 		})
 	}
 }
@@ -289,7 +292,7 @@ func TestApplyUpdatesScopesChartChains(t *testing.T) {
 		Name: "environments", Paths: []string{"environments/**"}, Repositories: nil,
 	}}
 
-	t.Run("should not move a module's default that a call another pull request carries overrides", func(t *testing.T) {
+	t.Run("should move a module's default a call in another pull request overrides in its own", func(t *testing.T) {
 		t.Parallel()
 
 		// given
@@ -308,10 +311,9 @@ func TestApplyUpdatesScopesChartChains(t *testing.T) {
 			entities.UpdateOptions{AllowMajorUpdates: true, PathScope: entities.NewPathScope(environments, "")})
 
 		// then
-		require.ErrorIs(t, err, repositories.ErrNoUpdatesNeeded)
-		assert.Equal(t, chartModuleVariables(`"1.0.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
+		require.NoError(t, err)
+		assert.Equal(t, chartModuleVariables(`"1.3.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
 		assert.Equal(t, caller, readRepositoryFile(t, repoDir, "environments/prod/main.tf"))
-		assert.Empty(t, index.Lookups)
 	})
 
 	t.Run("should move a call's literal in the pull request carrying the call", func(t *testing.T) {
@@ -467,11 +469,10 @@ func TestApplyUpdatesIgnoresExampleAndTestCalls(t *testing.T) {
 			require.NoError(t, err)
 			moduleDefault := readRepositoryFile(t, repoDir, "modules/app/variables.tf")
 			callerFile := readRepositoryFile(t, repoDir, testCase.path)
+			assert.Equal(t, chartModuleVariables(`"1.3.0"`), moduleDefault)
 			if testCase.counts {
-				assert.Equal(t, chartModuleVariables(`"1.0.0"`), moduleDefault)
 				assert.Equal(t, strings.Replace(caller, `"1.2.0"`, `"1.3.0"`, 1), callerFile)
 			} else {
-				assert.Equal(t, chartModuleVariables(`"1.3.0"`), moduleDefault)
 				assert.Equal(t, caller, callerFile)
 			}
 		})
@@ -524,8 +525,8 @@ func TestApplyUpdatesIgnoresExampleAndTestCalls(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, strings.Replace(deploying, `"1.2.0"`, `"1.3.0"`, 1),
 			readRepositoryFile(t, repoDir, "stacks/app/main.tf"))
-		assert.Equal(t, chartModuleVariables(`"1.0.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
+		assert.Equal(t, chartModuleVariables(`"1.3.0"`), readRepositoryFile(t, repoDir, "modules/app/variables.tf"))
 		assert.Equal(t, example, readRepositoryFile(t, repoDir, "examples/basic/main.tf"))
-		assert.NotContains(t, result.PRDescription, "modules/app/variables.tf")
+		assert.NotContains(t, result.PRDescription, "examples/basic")
 	})
 }

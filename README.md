@@ -185,8 +185,9 @@ variable "chart_version" {
 ```
 
 The repository must be a literal `https://` or `oci://` URL, and the chart a literal name or a local the
-same module sets to one. The version is written in the release or is the literal default of a variable the
-same module declares. Only that string is rewritten; the rest of the file is left exactly as it is,
+same module sets to one. The version is written in the release, is the literal default of a variable the
+same module declares, or is set along the [module calls](#module-calls) and
+[Terragrunt inputs](#terragrunt-inputs) that feed that variable. Only that string is rewritten; the rest of the file is left exactly as it is,
 including a comment or description that restates the version.
 
 - **Versions come from the chart's repository.** An `https://` repository is read through its
@@ -213,35 +214,91 @@ including a comment or description that restates the version.
 
 When a release reads a variable, the version it deploys is decided by the module blocks of the
 repository that call its module through a local path (a `source` starting with `./` or `../`), other than
-examples and tests (below). Each call is followed one step:
+examples and tests (below). Each call is followed up to the root modules, the ones no call of the
+repository calls:
 
 ```hcl
+# modules/app: the release reads var.chart_version, which has no default
+# modules/common
 module "app" {
-  source        = "../../modules/app"
-  chart_version = var.app_chart_version # rewritten where this module declares its default
+  source        = "../app"
+  chart_version = var.app_chart_version # followed into this module's own callers
+}
+
+# stacks/web
+module "common" {
+  source            = "../../modules/common"
+  app_chart_version = var.app_chart_version # followed again; a root module, so its default deploys
 }
 ```
 
-- A call that passes a literal makes that literal a pin, and a call that passes a variable of its own
-  module makes that variable's literal default one; that variable is not followed into the callers of
-  the calling module.
-- The module's own default is a pin only while something deploys it: no call in the repository, or a
-  call that leaves the variable to the module. A default every call overrides is left alone, so the pull
-  request never claims an upgrade that does not deploy.
-- A call that sets the variable any other way (an interpolation, a local, a conditional, a variable
-  without a default) moves nothing of that release: no call, and not the module's default either. The
-  release is listed under **Not applied**, naming the call's file and line.
+- A call that passes a literal makes that literal a pin. A call that passes a variable of its own module
+  is followed the same way: that variable's literal default, what the calling module's own callers pass
+  for it, and so on, up to the root modules and the [Terragrunt inputs](#terragrunt-inputs) that set
+  their variables.
+- Every place along the chain moves together, a default every call overrides included. Such a default
+  deploys nothing, but leaving it behind would leave the next reader two versions to reconcile. The
+  changelog, the pull request title and the commit name the chart once; the table lists every place.
+- A default is what deploys only when something leaves the variable to it: no call, or a call that
+  leaves the variable unset. A default that is not a literal, or none, while something leaves the
+  variable to it, is listed under **Not applied**.
+- A call that sets the variable any other way (an interpolation, a local, a conditional, a lookup)
+  ends that branch of the chain: the call's value is left as it is and listed under **Not applied**,
+  naming the call's file and line, and the rest of the chain still moves.
+- When the places of one chain hold different versions, each moves on its own from the version it holds,
+  and the updater logs the chain.
 - A call in a file under a directory named `examples`, `example`, `test`, `tests`, `testdata` or
-  `fixtures`, at any depth and in that exact case, deploys nothing: it neither keeps the module's default
-  from moving nor stands in its way, and the value it passes is left as it is. In a module library the
-  deployers are outside the repository, and the module's default is exactly what they get.
-- Every place is its own pin, moved by the rules above and listed in its own row, so the table names the
-  value that actually deploys. With [`separate_pull_requests`](#separate-pull-requests), each moves in
-  the pull request that carries its file, and every `.tf` file is read to find the calls.
+  `fixtures`, at any depth and in that exact case, deploys nothing: it neither decides whether the
+  module's default deploys nor is part of the chain, and the value it passes is left as it is. In a
+  module library the deployers are outside the repository, and the module's default is exactly what
+  they get.
+- With [`separate_pull_requests`](#separate-pull-requests), each place moves in the pull request that
+  carries its file, and every `.tf` and `.hcl` file is read to find the chain.
 
-Values from outside the `.tf` files are not followed: a Terragrunt `inputs` block, a `.tfvars` file, or a
-module call in another repository. When one of them overrides a default the updater moves, the version
-deployed is still the overriding one.
+### Terragrunt Inputs
+
+A root module's variable is also set by the Terragrunt configurations whose `terraform { source }` names
+the module's directory: a `terragrunt.hcl`, and the configurations it includes (`include` with
+`find_in_parent_folders(...)` or a path), such as a shared `root.hcl`. Every literal that reaches the
+variable through their `inputs` is a pin of the chain:
+
+```hcl
+# environments/web/root.hcl, included by every environments/web/*/terragrunt.hcl
+terraform {
+  source = "${get_path_to_repo_root()}//stacks/web/${local.cloud}" # every stacks/web/<dir>
+}
+
+locals {
+  pins = {
+    dev  = { chart_version = "1.4.0" } # rewritten
+    prod = { chart_version = "1.4.0" } # rewritten
+  }
+}
+
+inputs = merge(
+  { app_chart_version = "1.4.0" }, # rewritten
+  local.pins[local.environment],   # every object of the map, as the key is computed
+)
+```
+
+- **Sources.** A path from the repository's root (`get_repo_root()`, `get_path_to_repo_root()`), from
+  the configuration Terragrunt runs (`get_terragrunt_dir()`, and `basename` or `dirname` of it), or
+  relative to that configuration (`../../stacks//web`). Terragrunt's `//` is read as a plain separator.
+  A segment computed from a local stands for any one directory. Such a configuration is used only when
+  every directory it matches that declares the variable feeds it into the same chart, as the cloud
+  variants of one stack do; otherwise it is listed under **Not applied** as ambiguous and its inputs are
+  left as they are. Any other call, and a remote source, names no module of the repository.
+- **Inputs.** An `inputs` object, or a `merge(...)` of objects, locals holding an object, and
+  `local.<map>[<key>]` -- every object of the map when the key is computed. Within them a value is a
+  literal, `local.<name>`, `local.<map>.<key>`, `local.<map>["<key>"]`, or `local.<map>[<computed>]`,
+  which makes every literal of the map a pin; the locals are those of the same file.
+- **The default.** A root module's literal default moves with the inputs. When every configuration
+  naming the module sets the variable, the default deploys nothing; when none does, the default is what
+  deploys.
+- Anything else -- an input from `dependency.*` outputs, a function, a conditional -- is left as it
+  is and listed under **Not applied**, naming the input's file and line, and the rest of the chain still
+  moves. Inputs the updater cannot read at all, such as `read_terragrunt_config(...)` or an opaque
+  `merge` argument, are logged at debug level.
 
 ### Holding a Pin
 
@@ -257,8 +314,8 @@ as `allow_major_updates: false` would for that pin alone; the newer major is lis
   api_image = "api:1.4.0" # autoupdate:hold -- 1.5 needs a migration first
 ```
 
-The marker goes on a line that writes the version: the release's `version`, a variable's `default`, or
-the argument a module call passes. A line that only reads a variable, such as the release's
+The marker goes on a line that writes the version: the release's `version`, a variable's `default`,
+the argument a module call passes, or a Terragrunt input or the local it reads. A line that only reads a variable, such as the release's
 `version = var.…`, works too. A marker on any of those lines applies to every pin of the release, and
 `autoupdate:hold` wins over `autoupdate:hold-major`. A module call under an examples or tests directory
 is not part of any chain (see [Module Calls](#module-calls)), so a marker on its line holds nothing.
@@ -272,8 +329,11 @@ These are left alone, and never looked up:
   `http://` repository;
 - a chart kept beside the code (`chart = "${path.module}/chart"`, `chart = "./charts/app"`), or one
   named without a `repository`;
-- a version set from outside the repository's `.tf` files: a variable without a default that no call
-  sets, one declared in another module, or a value from a Terragrunt `inputs` block or a `.tfvars` file;
+- a version set from outside the repository's `.tf` and Terragrunt files: a variable without a default
+  that no call or Terragrunt input sets, one declared in another module, a value from a `.tfvars` file,
+  or a Terragrunt input the updater cannot read (see [Terragrunt Inputs](#terragrunt-inputs));
+- a version that reaches a release only through another stack's outputs, such as a Terragrunt
+  `dependency` block;
 - the value a module call under an `examples`, `example`, `test`, `tests`, `testdata` or `fixtures`
   directory passes, which shows or checks the module rather than deploying it;
 - the image tags a release sets beside the chart, in `values` or `set`.
