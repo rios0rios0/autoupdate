@@ -10,6 +10,7 @@ import (
 	logger "github.com/sirupsen/logrus"
 
 	"github.com/rios0rios0/autoupdate/internal/domain/entities"
+	"github.com/rios0rios0/autoupdate/internal/support"
 )
 
 // aptUpgrade is one apt pin moved to a newer version.
@@ -154,10 +155,14 @@ func resolveAptPin(ctx context.Context, reader *aptIndexReader, pin aptPin, allo
 	}
 
 	keepMajor := !allowMajorUpdates || pin.holdMajor
+	onPrerelease := support.IsDebianPrereleaseVersion(current.upstream)
 	best, bestVersion, heldMajor := "", current, false
 	for _, candidate := range common {
 		parsed, _ := parseDebVersion(candidate)
 		if compareDebVersions(parsed, bestVersion) <= 0 {
+			continue
+		}
+		if !onPrerelease && support.IsDebianPrereleaseVersion(parsed.upstream) {
 			continue
 		}
 		if keepMajor && !parsed.sameMajor(current) {

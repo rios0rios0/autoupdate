@@ -253,6 +253,31 @@ func TestDetermineAptUpgrades(t *testing.T) {
 		assert.Equal(t, "1.4.0-1", refused[1].To)
 	})
 
+	t.Run("should not move a finished release to a pre-release", func(t *testing.T) {
+		// given
+		repository := newAptRepositoryFake()
+		published := map[string][]string{
+			"tool":  {"1.9.0-1", "1.9.1-1", "1.10.0~rc1-1", "2.0.0~beta1-1"},
+			"other": {"1.10.0~rc1-1", "1.10.0~rc2-1", "1.10.0-1"},
+		}
+		indexes := []aptIndex{
+			{component: "stable", arch: "amd64", suffix: ".gz", packages: published},
+			{component: "stable", arch: "arm64", suffix: ".gz", packages: published},
+		}
+		repository.addSuite(t, vendorURI, "bookworm", indexes...)
+		defer dockerfile.SetAptFetchFunc(repository.fetch)()
+		content := unknownBase + "RUN " + vendorEcho + " && apt-get install -y \\\n" +
+			"    tool=1.9.0-1 \\\n    other=1.10.0~rc1-1\n"
+
+		// when
+		upgrades, _ := dockerfile.DetermineAptUpgrades(ctx, map[string]string{"Dockerfile": content}, true)
+
+		// then
+		require.Len(t, upgrades, 2)
+		assert.Equal(t, "1.9.1-1", upgrades[0].To)
+		assert.Equal(t, "1.10.0-1", upgrades[1].To)
+	})
+
 	t.Run("should leave a held pin and a pin ahead of its source alone", func(t *testing.T) {
 		// given
 		repository := newAptRepositoryFake()

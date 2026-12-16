@@ -175,3 +175,38 @@ func TestMavenVersionIgnore(t *testing.T) {
 		}
 	})
 }
+
+func TestIsDebianPrereleaseVersion(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name     string
+		upstream string
+		pre      bool
+	}{
+		{name: "should read a release candidate after a tilde", upstream: "1.10.0~rc1", pre: true},
+		{name: "should read a beta after a tilde", upstream: "2.0.0~beta1", pre: true},
+		{name: "should read a bare alpha at the end", upstream: "3.0~alpha", pre: true},
+		{name: "should not read a finished release", upstream: "1.9.0", pre: false},
+		{name: "should not read a Debian stable update", upstream: "20230311~deb12u1", pre: false},
+		{name: "should not read a backport", upstream: "1.2.3~bpo12", pre: false},
+		{name: "should not read an Ubuntu build suffix", upstream: "4.5~ubuntu22.04", pre: false},
+		{name: "should not read a codename that starts like a qualifier", upstream: "1.2~precise1", pre: false},
+		{name: "should not read a qualifier without a tilde", upstream: "1.0rc1", pre: false},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			upstream := testCase.upstream
+
+			// when
+			pre := support.IsDebianPrereleaseVersion(upstream)
+
+			// then
+			assert.Equal(t, testCase.pre, pre, "IsDebianPrereleaseVersion(%q)", upstream)
+		})
+	}
+}

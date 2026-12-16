@@ -388,6 +388,17 @@ func TestDependencyEntriesSurviveReleaseDeduplication(t *testing.T) {
 			{{Subject: entities.SubjectHelmChart, Name: "cert-manager", From: "v1.15.0", To: "v1.16.2"}},
 			{{Subject: entities.SubjectGitHubAction, Name: "actions/checkout", From: "v4", To: "v5"}},
 			{{Subject: entities.SubjectGitHubAction, Name: "actions/setup-go", From: "v5", To: "v6"}},
+			{{Subject: entities.SubjectAptPackage, Name: "curl", From: "7.88.1-10+deb12u5", To: "7.88.1-10+deb12u8"}},
+			{{Subject: entities.SubjectAptPackage, Name: "ca-certificates", From: "20230311", To: "20230311+deb12u1"}},
+			{{Subject: entities.SubjectAptPackage, Name: "python3", From: "3.11.2-1", To: "3.11.2-1+b1"}},
+			{
+				{
+					Subject: entities.SubjectAptPackage,
+					Name:    "python3-pip",
+					From:    "23.0.1+dfsg-1",
+					To:      "23.0.1+dfsg-1+deb12u1",
+				},
+			},
 		}
 		var entries []string
 		for _, group := range groups {

@@ -1120,7 +1120,7 @@ when `baseDistroOf` reads one release from an official `debian`/`ubuntu` tag. An
 cannot read marks the rest of the stage unattributable. `attributeAptPin` needs exactly one source
 publishing the current version (or, with a certain base, exactly one publishing the package), and the
 target is the dpkg-newest version (`dpkg_version.go`) present for every target architecture -- the
-source's literal `arch=`, the stage's literal `--platform`, else `amd64` and `arm64`. Indexes are read
+source's literal `arch=`, the stage's literal `--platform`, else `amd64` and `arm64`. A candidate whose upstream version is a pre-release (`support.IsDebianPrereleaseVersion`: the shared qualifier vocabulary after `~`) is skipped unless the pin is on one. Indexes are read
 over HTTPS through `aptFetchFunc`, preferring `.xz` (`github.com/ulikunitz/xz`, since Debian serves no
 uncompressed index), and checked against the `InRelease` SHA256 listing. Rewrites are by file offset
 (`applyAptUpgrades`), applied before the base image rewrites; an `ARG` pin rewrites the `ARG` default and

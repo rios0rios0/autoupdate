@@ -143,6 +143,8 @@ stage, it is attributed to the one source that publishes the package. It then mo
 version, by dpkg's ordering, that the source publishes for **every target architecture**: the
 `arch=` list of the source when it is literal, otherwise the stage's `FROM --platform=linux/<arch>`
 when it is literal, otherwise both `amd64` and `arm64`, since a Dockerfile may be built for either.
+A pre-release (an upstream version with `~rc`, `~beta`, `~alpha` and the like) is never a target unless
+the pin is on one already; the `~` of a stable update such as `~deb12u1` is not read as one.
 The version is written exactly as the index spells it, epoch included. Indexes are read over HTTPS
 (an `http://` source is read from the same host over HTTPS) and checked against the checksums of the
 suite's `InRelease` or `Release` file; signatures are not verified, and neither `apt` nor Docker is run.

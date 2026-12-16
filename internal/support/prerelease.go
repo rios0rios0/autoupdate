@@ -46,6 +46,26 @@ var prereleaseShape = regexp.MustCompile(
 		`)`,
 )
 
+// debianPrereleaseShape matches the `~` a Debian version writes before an unfinished
+// upstream release: `1.10.0~rc1`, `2.0.0~beta1`. The qualifier must end where a word does,
+// so the `~` Debian's own stable versions carry for other reasons -- `~deb12u1`, `~bpo12`,
+// `~ubuntu22.04`, a codename such as `~precise1` -- is not read as one.
+//
+// gochecknoglobals whitelists a [regexp.MustCompile] result.
+var debianPrereleaseShape = regexp.MustCompile(
+	`(?i)~(?:` + milestonePattern + `|` +
+		strings.Join(prereleaseQualifiers, "|") +
+		`)(?:[0-9.+~-]|$)`,
+)
+
+// IsDebianPrereleaseVersion reports whether a Debian package version names an unfinished
+// upstream release: the vocabulary IsPrereleaseVersion reads, after the `~` Debian sorts
+// below the release it precedes. Only the upstream version is read; pass it without the
+// epoch and the revision.
+func IsDebianPrereleaseVersion(upstream string) bool {
+	return debianPrereleaseShape.MatchString(upstream)
+}
+
 // IsPrereleaseVersion reports whether a version names something its publisher
 // has not finished: an alpha, a beta, a milestone, a release candidate or a
 // snapshot.
