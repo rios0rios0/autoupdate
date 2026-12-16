@@ -49,6 +49,7 @@ Cobra CLI (controllers) -> Commands (domain logic) -> Repositories (ports/adapte
 ```
 
 - **Entry point**: `cmd/autoupdate/main.go` builds Cobra commands, `cmd/autoupdate/dig.go` wires the DI container
+- **Exit status**: a controller's `Execute` returns its command's failure (`entities.Controller`, and `LocalController` alike), every command runs it through `RunE` and `runtimeFailure`, and `main` logs the error and exits non-zero. `runtimeFailure` silences cobra's usage and its own `Error:` line for such a failure only: the command line was already accepted, so a mistake in it still prints the usage. A failure a controller only logs exits 0, which is how `autoupdate run` hid broken repositories from the job that ran it
 - **DI registration**: `internal/container.go` registers all layers bottom-up (repos -> entities -> commands -> controllers)
 - **Domain commands**: `internal/domain/commands/` — `LocalCommand` (single repo), `RunCommand` (batch mode), `SelfUpdateCommand`, and `VersionCommand`
 - **Domain ports**: `internal/domain/repositories/` — `UpdaterRepository`, `LocalUpdater`, `BuildLimiter`, `ProviderRepository`, `CredentialResolver` (an alias of gitforge's), `GitCredentialResolver`, `OriginRepository`, `ImageRegistryRepository`, and `SelfUpdateRepository` interfaces
@@ -1355,7 +1356,9 @@ operator's own caches; `ScriptEnv("")` returns the process environment unchanged
 
 ### Batch Mode Concurrency
 
-`autoupdate run` processes repositories within an org in parallel via `errgroup` (default 4), set by the `concurrency` config field or `--concurrency` flag; values `< 1` are clamped to 1 (sequential). `RunCommand` guards its shared accumulators with a `sync.Mutex` — keep new shared state goroutine-safe when editing the per-repo loop. Within that fan-out, the builds of an updater that implements `BuildLimiter` are limited by its own pool (see "Per-Repository Workspace" above), so `concurrency` bounds the repositories in flight, not how many Go or JVM builds run.
+`autoupdate run` processes repositories within an org in parallel via `errgroup` (default 4), set by the `concurrency` config field or `--concurrency` flag; values `< 1` are clamped to 1 (sequential). `RunCommand` guards its shared accumulators with a `sync.Mutex` — keep new shared state goroutine-safe when editing the per-repo loop.
+
+A repository that fails never stops the others. Every step of the per-repository pipeline returns its failures as `[]error` (not a count), `processOrganization` prefixes each with the repository's `entities.RepoKey`, and `Execute` lists them after `Run complete` and returns `ErrRunFailed`, so the job exits non-zero once every repository has been processed. An organization that cannot be listed or a provider that cannot be created is a failure too, named after the organization or provider. A new failure path must append to those failures, not only log: one that only logs is counted nowhere and exits 0. Within that fan-out, the builds of an updater that implements `BuildLimiter` are limited by its own pool (see "Per-Repository Workspace" above), so `concurrency` bounds the repositories in flight, not how many Go or JVM builds run.
 
 ### Splitting a Run Across Jobs (`--shard`)
 
@@ -1382,9 +1385,10 @@ without talking to the others, whatever order its provider listed the repositori
 
 The controller parses the flag through a `pflag.Value` (`shardFlag` in `run_controller.go`), so
 cobra rejects a malformed value while it parses the command line and `main` exits non-zero before
-the configuration is read or any provider is touched. Do not move the check into `Execute`: a
-configuration error there is logged and the process exits 0, and a shard that slipped through that
-way would run the whole organization in every job. A shard left with nothing (more shards than
+the configuration is read or any provider is touched. Do not move the check into `Execute`: the
+command line is the place to refuse a value that names no shard, before the configuration is
+fetched and read, and a shard that slipped through any check would run the whole organization in
+every job. A shard left with nothing (more shards than
 repositories) is valid and still logs `Run complete`, whose counts are the shard's own; the
 `Found ... repositories` line names the shard and how many repositories it took.
 

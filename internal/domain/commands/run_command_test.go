@@ -131,7 +131,7 @@ func TestRunCommandExecute(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, opts)
 
 		// then
-		require.NoError(t, err) // should not fail overall
+		require.ErrorIs(t, err, commands.ErrRunFailed, "the run must report the organization it could not list")
 		assert.Len(t, spy.DiscoveredOrgs, 2)
 	})
 
@@ -577,7 +577,7 @@ func TestRunCommandExecute(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, opts)
 
 		// then
-		require.NoError(t, err) // Execute should not fail overall
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		assert.Len(t, updaterSpy.CreatePRsCalls, 1)
 	})
 
@@ -733,7 +733,7 @@ func TestRunCommandExecute(t *testing.T) {
 		assert.Len(t, pipelineSpy.CreatePRsCalls, 1)
 	})
 
-	t.Run("should handle provider creation error gracefully", func(t *testing.T) {
+	t.Run("should fail the run when the provider cannot be created", func(t *testing.T) {
 		t.Parallel()
 
 		// given
@@ -759,7 +759,7 @@ func TestRunCommandExecute(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, opts)
 
 		// then
-		require.NoError(t, err) // Execute returns nil even when provider fails
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 	})
 
 	t.Run("should process multiple providers independently", func(t *testing.T) {
@@ -979,7 +979,7 @@ func TestRunCommandExecute(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, opts)
 
 		// then
-		require.NoError(t, err)
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		assert.Equal(t, []string{"gl-org"}, gitlabSpy.DiscoveredOrgs)
 	})
 
@@ -1076,7 +1076,7 @@ func TestRunCommandExecute(t *testing.T) {
 		err := cmd.Execute(context.Background(), settings, opts)
 
 		// then
-		require.NoError(t, err)
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		assert.Len(t, failingSpy.CreatePRsCalls, 1)
 		assert.Len(t, succeedingSpy.CreatePRsCalls, 1)
 	})

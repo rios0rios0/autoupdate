@@ -26,6 +26,10 @@ type SpyUpdaterRepository struct {
 	PRs            []entities.PullRequest
 	CreatePRsErr   error
 	CreatePRsCalls []CreatePRsCall
+	// CreatePRsErrByRepo, keyed by repository name, fails CreateUpdatePRs for the repositories it
+	// names and leaves the others to PRs and CreatePRsErr, so a test can fail one repository of a
+	// run and not the rest.
+	CreatePRsErrByRepo map[string]error
 }
 
 // CreatePRsCall records a single invocation of CreateUpdatePRs.
@@ -56,6 +60,9 @@ func (u *SpyUpdaterRepository) CreateUpdatePRs(
 	u.mu.Lock()
 	u.CreatePRsCalls = append(u.CreatePRsCalls, CreatePRsCall{Repo: repo, Opts: opts})
 	u.mu.Unlock()
+	if err, failed := u.CreatePRsErrByRepo[repo.Name]; failed {
+		return nil, err
+	}
 	return u.PRs, u.CreatePRsErr
 }
 

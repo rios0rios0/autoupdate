@@ -2,11 +2,13 @@ package controllers
 
 import (
 	"context"
+	"fmt"
 
 	logger "github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 
 	"github.com/rios0rios0/autoupdate/internal/domain/commands"
+	"github.com/rios0rios0/autoupdate/internal/domain/entities"
 )
 
 // LocalController backs the root command's positional-path form: `autoupdate .` and
@@ -17,15 +19,18 @@ import (
 // registering one would give the same behaviour two spellings.
 type LocalController struct {
 	command commands.Local
+	// loadConfig resolves the configuration; a test hands in one that reads no network.
+	loadConfig func(configPath string, batch bool) (*entities.Settings, error)
 }
 
 // NewLocalController creates a new LocalController.
 func NewLocalController(command commands.Local) *LocalController {
-	return &LocalController{command: command}
+	return &LocalController{command: command, loadConfig: findReadAndValidateConfig}
 }
 
-// Execute runs the local update mode.
-func (it *LocalController) Execute(cmd *cobra.Command, args []string) {
+// Execute runs the local update mode. It returns the update's failure, so the process exits
+// non-zero when the repository could not be updated.
+func (it *LocalController) Execute(cmd *cobra.Command, args []string) error {
 	ctx := context.Background()
 
 	configPath, _ := cmd.Flags().GetString("config")
@@ -38,7 +43,7 @@ func (it *LocalController) Execute(cmd *cobra.Command, args []string) {
 		repoDir = args[0]
 	}
 
-	settings, configErr := findReadAndValidateConfig(configPath, false)
+	settings, configErr := it.loadConfig(configPath, false)
 	if configErr != nil {
 		logger.Debugf("No usable autoupdate config for local mode: %v", configErr)
 		settings = nil
@@ -51,6 +56,7 @@ func (it *LocalController) Execute(cmd *cobra.Command, args []string) {
 		Token:    token,
 		Settings: settings,
 	}); err != nil {
-		logger.Errorf("Local update failed: %v", err)
+		return fmt.Errorf("local update failed: %w", err)
 	}
+	return nil
 }

@@ -75,6 +75,8 @@ func TestRunCommandLeavesNothingBehind(t *testing.T) {
 		scenario     string
 		apply        func(repoDir string) (*domainRepos.LocalUpdateResult, error)
 		pullRequests int
+		// runErr is what the run returns: nil, or commands.ErrRunFailed when the repository failed.
+		runErr error
 	}{
 		{
 			scenario: "a pull request is opened",
@@ -97,6 +99,7 @@ func TestRunCommandLeavesNothingBehind(t *testing.T) {
 			apply: func(repoDir string) (*domainRepos.LocalUpdateResult, error) {
 				return nil, errors.Join(upgradeFile(repoDir), errors.New("the package manager crashed"))
 			},
+			runErr: commands.ErrRunFailed,
 		},
 	}
 
@@ -126,7 +129,7 @@ func TestRunCommandLeavesNothingBehind(t *testing.T) {
 			err := cmd.Execute(context.Background(), localRunSettings(), commands.RunOptions{})
 
 			// then
-			require.NoError(t, err)
+			require.ErrorIs(t, err, outcome.runErr)
 			require.Len(t, toolingDirs, 1, "the updater should have run against the clone")
 			assert.True(t, strings.HasPrefix(toolingDirs[0], tmpDir+string(os.PathSeparator)),
 				"the caches should have been kept in the repository's workspace, got %s", toolingDirs[0])
@@ -151,7 +154,7 @@ func TestRunCommandLeavesNothingBehind(t *testing.T) {
 		err := cmd.Execute(context.Background(), localRunSettings(), commands.RunOptions{})
 
 		// then
-		require.NoError(t, err)
+		require.ErrorIs(t, err, commands.ErrRunFailed)
 		assert.Zero(t, updater.ApplyCallCount)
 		assertEmptyDir(t, tmpDir)
 	})
