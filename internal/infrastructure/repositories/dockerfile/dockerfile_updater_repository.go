@@ -266,15 +266,6 @@ func isDockerfilePath(path string) bool {
 		strings.HasSuffix(base, ".Dockerfile")
 }
 
-// isDockerHubImage returns true if the image name refers to a Docker Hub image.
-// Registry-qualified images (e.g., "ghcr.io/org/image", "quay.io/image",
-// "registry.example.com:5000/image") have a first path segment containing a dot
-// or colon, which official Docker Hub images never have.
-func isDockerHubImage(imageName string) bool {
-	registry, _ := splitRegistry(imageName)
-	return registry == "" || registry == dockerHubRegistry || registry == dockerHubIndex
-}
-
 // splitRegistry splits an image name into the registry host it names, "" when it names none,
 // and the repository path on that registry. The first segment is a host when it holds a dot
 // or a colon, or is `localhost`, as Docker reads it.
@@ -440,15 +431,17 @@ func withDigest(ref, digest string) string {
 	return ref + "@" + digest
 }
 
-// replaceRef rewrites the first whole occurrence of current, skipping any match
-// that is only the leading part of a longer reference.
+// replaceRef rewrites the first whole occurrence of current that is the image of a FROM
+// clause, skipping any match that is only part of a longer reference or is not in a clause.
 //
 // A plain "python:3.13-slim" occurs inside "python:3.13-slim@sha256:...", and a
 // substring replace would take that first match -- rewriting the digest-pinned
 // clause, which belongs to a different task or to no task at all, and leaving
 // the clause this task is for untouched. The same prefix trap catches
-// "python:3.1" inside "python:3.13". Requiring the match to end the reference
-// rules out both.
+// "python:3.1" inside "python:3.13", and its mirror image "ghcr.io/example/app"
+// inside "cache.ghcr.io/example/app". Requiring the match to start and end the
+// reference rules out all three, and requiring it on a FROM line keeps a comment
+// or an instruction that merely names the image as it is.
 func replaceRef(content, current, replacement string) string {
 	for offset := 0; offset <= len(content)-len(current); {
 		index := strings.Index(content[offset:], current)
@@ -458,8 +451,8 @@ func replaceRef(content, current, replacement string) string {
 		index += offset
 
 		end := index + len(current)
-		if end < len(content) && continuesReference(content[end]) {
-			offset = end
+		if !startsClauseImage(content, index) || (end < len(content) && continuesReference(content[end])) {
+			offset = index + 1
 			continue
 		}
 
@@ -467,6 +460,20 @@ func replaceRef(content, current, replacement string) string {
 	}
 
 	return content
+}
+
+// startsClauseImage reports whether the text at index is where a FROM clause's image begins:
+// after the blank that ends `FROM` or its `--platform=` flag, on a line fromPattern reads.
+func startsClauseImage(content string, index int) bool {
+	if index == 0 || (content[index-1] != ' ' && content[index-1] != '\t') {
+		return false
+	}
+	lineStart := strings.LastIndexByte(content[:index], '\n') + 1
+	line := content[lineStart:]
+	if lineEnd := strings.IndexByte(line, '\n'); lineEnd >= 0 {
+		line = line[:lineEnd]
+	}
+	return fromPattern.MatchString(line)
 }
 
 // continuesReference reports whether a byte could extend the image reference a

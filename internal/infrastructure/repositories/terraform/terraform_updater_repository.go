@@ -809,7 +809,7 @@ func applyUpgrades(tasks []upgradeTask, pins []depWithContent, tests *testFileSo
 
 	// Every kind that rewrites a pin in a .tf file lists its edits here, so the module's tests
 	// follow them in one pass.
-	pairTestLiterals(fileContent, chartEdits(tasks), pins, tasks, tests)
+	pairTestLiterals(fileContent, append(chartEdits(tasks), imageEdits(tasks)...), pins, tasks, tests)
 
 	var changes []entities.FileChange
 	for path, content := range fileContent {

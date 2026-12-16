@@ -94,30 +94,7 @@ func (p *registryImagePlanner) plan(ctx context.Context, dc depWithContent) (*up
 	for tag := range listing.tags {
 		tags = append(tags, tag)
 	}
-	newest := imagetag.BestUpgradeFor(pin.version, tags, true)
-	if pin.hold == holdAll {
-		if newest == "" {
-			return nil, nil
-		}
-		return nil, []heldUpgrade{{dep: dep, candidate: newest, reason: heldByComment, registry: ""}}
-	}
-
-	allowMajor := p.allowMajor && pin.hold != holdMajor
-	chosen := newest
-	var held []heldUpgrade
-	if !allowMajor {
-		chosen = imagetag.BestUpgradeFor(pin.version, tags, false)
-		if newest != "" && newest != chosen {
-			reason := heldMajor
-			switch {
-			case pin.version.SameMajor(newest):
-				reason = heldMinor
-			case pin.hold == holdMajor:
-				reason = heldOnMajorByComment
-			}
-			held = append(held, heldUpgrade{dep: dep, candidate: newest, reason: reason, registry: ""})
-		}
-	}
+	chosen, held := p.chooseTag(dep, pin, tags)
 	if chosen == "" {
 		return nil, held
 	}
@@ -141,6 +118,37 @@ func (p *registryImagePlanner) plan(ctx context.Context, dc depWithContent) (*up
 		chart:       nil,
 		image:       &registryImageUpgrade{pin: pin, digest: digest},
 	}, held
+}
+
+// chooseTag returns the tag a pin moves to among tags, "" when it stays, and the newer tag it
+// was held from: by `autoupdate:hold`, by a refused major, or, for a tag pinned to its patch,
+// by the minor the refused majors keep it on.
+func (p *registryImagePlanner) chooseTag(
+	dep entities.Dependency, pin *registryImagePin, tags []string,
+) (string, []heldUpgrade) {
+	newest := imagetag.BestUpgradeFor(pin.version, tags, true)
+	if newest == "" {
+		return "", nil
+	}
+	if pin.hold == holdAll {
+		return "", []heldUpgrade{{dep: dep, candidate: newest, reason: heldByComment, registry: ""}}
+	}
+	if p.allowMajor && pin.hold != holdMajor {
+		return newest, nil
+	}
+
+	chosen := imagetag.BestUpgradeFor(pin.version, tags, false)
+	if chosen == newest {
+		return chosen, nil
+	}
+	reason := heldMajor
+	switch {
+	case pin.version.SameMajor(newest):
+		reason = heldMinor
+	case pin.hold == holdMajor:
+		reason = heldOnMajorByComment
+	}
+	return chosen, []heldUpgrade{{dep: dep, candidate: newest, reason: reason, registry: ""}}
 }
 
 // addRegistryImages plans the upgrades of the images deps pin by their full reference, and

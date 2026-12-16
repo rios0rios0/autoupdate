@@ -540,6 +540,16 @@ assert {
 }
 ```
 
+An image reference a module's `.tf` file pins in full (see
+[Image References in Terraform and Terragrunt Files](#image-references-in-terraform-and-terragrunt-files))
+moves its tests the same way, with the whole reference as the literal: a test's `"busybox:1.34"` becomes
+`"busybox:1.35"` with the module's default, a mirror prefix stays as written, and a digest moves only
+together with its tag, to the digest the new tag resolves to. A pin whose tag stays leaves its tests
+alone, digest included, and `"busybox:1.33"`, `"busybox"` or `"1.34"` on their own are not the pin's
+literal. A bare tag an `autoupdate:image` marker names is paired the same way, as the tag it is written
+as, wherever it sits: a variable default (`redis_image_tag = "7.2.4-alpine"` moves a test's
+`"7.2.4-alpine"`), a `set` block's `value`, or a `tag` inside `values`.
+
 When another pin of the same module holds the old version and does not move to the same new one, the
 literal could be either pin's, so the tests are left as they are and the updater logs it. A pin in a
 Terragrunt file has no module tests and moves alone.
@@ -583,7 +593,8 @@ These are left alone, and never looked up:
 - a bare image tag a release sets beside the chart, in `values` or `set` (`tag = "1.2.3"`), unless an
   `autoupdate:image` marker names its image; a whole image reference there is a pin of its own (see
   [Image References in Terraform and Terragrunt Files](#image-references-in-terraform-and-terragrunt-files));
-- a test literal another pin of the module also holds (see [Module Tests](#module-tests)).
+- a test literal another pin of the module also holds, and one that is not exactly the literal a moved
+  pin held: another tag of the same image, the name without its tag (see [Module Tests](#module-tests)).
 
 ## npm Upgrades and Peer Dependencies
 

@@ -51,11 +51,6 @@ func IsDockerfilePath(path string) bool {
 // ParsedImageRef is exported for testing.
 type ParsedImageRef = parsedImageRef
 
-// IsDockerHubImage is exported for testing.
-func IsDockerHubImage(imageName string) bool {
-	return isDockerHubImage(imageName)
-}
-
 // UpgradeTask is exported for testing.
 type UpgradeTask = upgradeTask
 

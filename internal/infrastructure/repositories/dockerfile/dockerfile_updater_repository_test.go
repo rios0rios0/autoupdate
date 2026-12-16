@@ -414,43 +414,6 @@ func TestIsDockerfilePath(t *testing.T) {
 	})
 }
 
-func TestIsDockerHubImage(t *testing.T) {
-	t.Parallel()
-
-	t.Run("should accept official Docker Hub images", func(t *testing.T) {
-		t.Parallel()
-
-		assert.True(t, dockerfile.IsDockerHubImage("golang"))
-		assert.True(t, dockerfile.IsDockerHubImage("python"))
-		assert.True(t, dockerfile.IsDockerHubImage("alpine"))
-	})
-
-	t.Run("should accept namespaced Docker Hub images", func(t *testing.T) {
-		t.Parallel()
-
-		assert.True(t, dockerfile.IsDockerHubImage("bitnami/redis"))
-		assert.True(t, dockerfile.IsDockerHubImage("library/golang"))
-	})
-
-	t.Run("should reject ghcr.io images", func(t *testing.T) {
-		t.Parallel()
-
-		assert.False(t, dockerfile.IsDockerHubImage("ghcr.io/org/image"))
-	})
-
-	t.Run("should reject quay.io images", func(t *testing.T) {
-		t.Parallel()
-
-		assert.False(t, dockerfile.IsDockerHubImage("quay.io/prometheus/node-exporter"))
-	})
-
-	t.Run("should reject registry with port", func(t *testing.T) {
-		t.Parallel()
-
-		assert.False(t, dockerfile.IsDockerHubImage("registry.example.com:5000/myimage"))
-	})
-}
-
 func TestGenerateBranchName(t *testing.T) {
 	t.Parallel()
 
