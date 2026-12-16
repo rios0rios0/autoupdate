@@ -109,6 +109,91 @@ func TestApplyUpdatesMovesPairedImageTestLiterals(t *testing.T) {
 	})
 }
 
+func TestApplyUpdatesMovesPairedMarkedTagTestLiterals(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should move the identical literal in the module's tests with a marked bare tag", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		files := map[string]string{
+			"modules/app/variables.tf": `variable "redis_image_tag" {
+  default = "7.2.4-alpine" # autoupdate:image mirror/dockerhub/library/redis
+}
+`,
+			"modules/app/tests/smoke.tftest.hcl": `run "smoke" {
+  assert {
+    condition     = var.redis_image_tag == "7.2.4-alpine"
+    error_message = "wrong tag"
+  }
+}
+`,
+		}
+		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
+			"docker.io/library/redis": {"7.2.4-alpine", "7.4.1-alpine"},
+		}}
+
+		// when
+		repoDir := applyImageUpdates(t, files, images, entities.UpdateOptions{
+			AllowMajorUpdates: true,
+			ImageMirrors:      []entities.ImageMirrorRule{{Prefix: "mirror/dockerhub", Registry: "docker.io"}},
+		})
+
+		// then
+		assert.Contains(t, readRepoFile(t, repoDir, "modules/app/variables.tf"),
+			`default = "7.4.1-alpine" # autoupdate:image mirror/dockerhub/library/redis`)
+		assert.Contains(t, readRepoFile(t, repoDir, "modules/app/tests/smoke.tftest.hcl"),
+			`var.redis_image_tag == "7.4.1-alpine"`)
+	})
+
+	t.Run("should move the identical literal with a marked tag in a set block and in values", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		files := map[string]string{
+			"modules/web/main.tf": `resource "helm_release" "web" {
+  values = [yamlencode({ image = { tag = "1.25.4-alpine" /* autoupdate:image nginxinc/nginx-unprivileged */ } })]
+  set {
+    name  = "proxy.image.tag"
+    value = "v0.15.0" # autoupdate:image quay.io/brancz/kube-rbac-proxy
+  }
+}
+`,
+			"modules/web/tests/release.tftest.hcl": `run "release" {
+  assert {
+    condition     = helm_release.web.set[0].value == "v0.15.0"
+    error_message = "wrong proxy tag"
+  }
+  assert {
+    condition     = strcontains(helm_release.web.values[0], "1.25.4-alpine")
+    error_message = "wrong web tag"
+  }
+}
+`,
+		}
+		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
+			"docker.io/nginxinc/nginx-unprivileged": {"1.25.4-alpine", "1.26.2-alpine"},
+			"quay.io/brancz/kube-rbac-proxy":        {"v0.15.0", "v0.18.1"},
+		}}
+
+		// when
+		repoDir := applyImageUpdates(t, files, images, entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		assert.Equal(t, `run "release" {
+  assert {
+    condition     = helm_release.web.set[0].value == "v0.18.1"
+    error_message = "wrong proxy tag"
+  }
+  assert {
+    condition     = strcontains(helm_release.web.values[0], "1.26.2-alpine")
+    error_message = "wrong web tag"
+  }
+}
+`, readRepoFile(t, repoDir, "modules/web/tests/release.tftest.hcl"))
+	})
+}
+
 func TestApplyUpdatesLeavesUnpairedImageTestLiterals(t *testing.T) {
 	t.Parallel()
 

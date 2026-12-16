@@ -546,7 +546,9 @@ moves its tests the same way, with the whole reference as the literal: a test's 
 `"busybox:1.35"` with the module's default, a mirror prefix stays as written, and a digest moves only
 together with its tag, to the digest the new tag resolves to. A pin whose tag stays leaves its tests
 alone, digest included, and `"busybox:1.33"`, `"busybox"` or `"1.34"` on their own are not the pin's
-literal. A tag an `autoupdate:image` marker names is paired as the tag it is written as.
+literal. A bare tag an `autoupdate:image` marker names is paired the same way, as the tag it is written
+as, wherever it sits: a variable default (`redis_image_tag = "7.2.4-alpine"` moves a test's
+`"7.2.4-alpine"`), a `set` block's `value`, or a `tag` inside `values`.
 
 When another pin of the same module holds the old version and does not move to the same new one, the
 literal could be either pin's, so the tests are left as they are and the updater logs it. A pin in a
