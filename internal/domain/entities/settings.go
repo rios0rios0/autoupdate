@@ -34,6 +34,11 @@ type Settings struct {
 	// check asks the registry with the operator's registry credentials, so which hosts it
 	// talks to is not a repository's to decide. See ImageRegistryRule.
 	ImageRegistries []ImageRegistryRule `yaml:"image_registries"`
+	// ImageMirrors says which path prefixes of image references are pull-through caches of
+	// another registry, so the tags of a pin written through one are read from the registry it
+	// mirrors. Operator-only, as ImageRegistries is: it decides which hosts the run asks about
+	// a repository's pins. See ImageMirrorRule.
+	ImageMirrors []ImageMirrorRule `yaml:"image_mirrors"`
 	// SeparatePullRequests sends the upgrades to some of a repository's files to pull requests of
 	// their own, one per entry, leaving them out of the repository's main pull request. Settable from
 	// any layer, a repository's own file included; a layer's list replaces the one below it. See
@@ -193,6 +198,10 @@ func ValidateSettings(settings *Settings, batch bool) error {
 	}
 
 	if err := ValidateImageRegistries(settings.ImageRegistries); err != nil {
+		return err
+	}
+
+	if err := ValidateImageMirrors(settings.ImageMirrors); err != nil {
 		return err
 	}
 

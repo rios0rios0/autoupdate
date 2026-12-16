@@ -21,6 +21,10 @@ type UpdateOptions struct {
 	// image pins of a file are pulled from. Only the Terraform updater reads them, for the
 	// image pins of Terragrunt files. Resolved by ConfiguredImageRegistries.
 	ImageRegistries []ImageRegistryRule
+	// ImageMirrors are the operator's image_mirrors rules, naming the registry the image
+	// references under a pull-through cache's path prefix are read from. Only the Terraform
+	// updater reads them. Resolved by ConfiguredImageMirrors.
+	ImageMirrors []ImageMirrorRule
 	// ToolingDir is where the scripts an updater runs keep their package managers'
 	// caches, downloads and temporary files. A batch run gives each repository its
 	// own and removes it with the repository, so nothing a repository needed

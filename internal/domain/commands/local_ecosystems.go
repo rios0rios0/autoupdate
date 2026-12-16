@@ -136,6 +136,7 @@ func (it *LocalCommand) localUpdatersFor(
 			AllowMajorUpdates:      entities.MajorUpdatesAllowed(opts.Settings),
 			PrepareMajorMigrations: entities.PrepareMajorMigrationsEnabled(opts.Settings),
 			ImageRegistries:        entities.ConfiguredImageRegistries(opts.Settings),
+			ImageMirrors:           entities.ConfiguredImageMirrors(opts.Settings),
 		}})
 	}
 

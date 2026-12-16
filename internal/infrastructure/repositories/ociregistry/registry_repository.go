@@ -34,6 +34,9 @@ const (
 
 	// clientName identifies this program to registries and token services.
 	clientName = "autoupdate"
+
+	// httpsScheme is the only scheme a registry or its token service is spoken to over.
+	httpsScheme = "https"
 )
 
 var (
@@ -97,11 +100,27 @@ func NewRegistryRepositoryWithDeps(client *http.Client, credentials CredentialSt
 	return &RegistryRepository{client: client, credentials: credentials}
 }
 
+// NewAnonymousRegistryRepository returns a client that never sends a credential: for the
+// registries a repository being updated names itself, to which the operator's registry
+// credentials must never be sent.
+func NewAnonymousRegistryRepository() *RegistryRepository {
+	return NewRegistryRepositoryWithDeps(&http.Client{Timeout: requestTimeout}, anonymousCredentials{})
+}
+
+// anonymousCredentials holds no credential for any registry.
+type anonymousCredentials struct{}
+
+// Lookup implements CredentialStore.
+func (anonymousCredentials) Lookup(context.Context, string) (Credential, error) {
+	return Credential{}, nil
+}
+
 // ListTags implements repositories.ImageRegistryRepository.
 func (r *RegistryRepository) ListTags(ctx context.Context, registry, repository string) ([]string, error) {
-	base := &url.URL{Scheme: "https", Host: registry, Path: "/"}
+	host := APIHost(registry)
+	base := &url.URL{Scheme: httpsScheme, Host: host, Path: "/"}
 	page := base.JoinPath("v2", repository, "tags", "list")
-	session := &registrySession{repository: r, host: registry, scope: "repository:" + repository + ":pull"}
+	session := &registrySession{repository: r, host: host, scope: "repository:" + repository + ":pull"}
 
 	var tags []string
 	for pageNumber := range maxTagPages {
@@ -126,6 +145,18 @@ func (r *RegistryRepository) ListTags(ctx context.Context, registry, repository 
 	}
 
 	return tags, nil
+}
+
+// APIHost returns the host registry's API answers on. Docker Hub is named `docker.io` in an
+// image reference, and `index.docker.io` where `docker login` keeps its credentials, while its
+// registry API answers on `registry-1.docker.io`; every other registry answers on its own
+// name.
+func APIHost(registry string) string {
+	switch strings.ToLower(registry) {
+	case dockerHubReference, dockerHubHost:
+		return dockerHubAPIHost
+	}
+	return registry
 }
 
 // tagPage is one page of a tag list.
@@ -172,11 +203,21 @@ func (s *registrySession) fetchTagPage(ctx context.Context, page *url.URL) (tagP
 
 // get sends a GET for target with the session's authorization.
 func (s *registrySession) get(ctx context.Context, target *url.URL) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	return s.send(ctx, http.MethodGet, target, "application/json")
+}
+
+// send sends a request for target with the session's authorization, accepting accept.
+func (s *registrySession) send(
+	ctx context.Context,
+	method string,
+	target *url.URL,
+	accept string,
+) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to build the request to %s: %w", s.host, err)
 	}
-	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Accept", accept)
 	req.Header.Set("User-Agent", clientName)
 	if s.authorization != "" {
 		req.Header.Set("Authorization", s.authorization)
