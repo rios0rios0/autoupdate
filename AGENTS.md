@@ -1265,6 +1265,12 @@ changelog. They never reach `sourceResolver` or the provider: the registry that 
 - **No digest refresh.** A digest is resolved only for the tag a pin moves to: a pin whose tag stays
   is never touched, whatever its tag now resolves to, and a pin without a digest never gains one. Do
   not add a same-tag refresh to `.tf`/`.hcl` pins; digests there are the repository's own choice.
+- **Module tests** (`imageEdits`, `paired_test_literals.go`). A moved pin of a `.tf` file is an
+  `appliedEdit` whose old and new are the whole literal (`written()` and `rewritten(newVersion,
+  digest)`), so `pairTestLiterals` moves the identical quoted literal in the module's tests with it,
+  as for charts. `pinLiteral` and `taskLiteral` make the ambiguity check compare literals for this
+  kind, and versions for every other. Only planned tasks become edits, so a test digest never moves
+  without its tag.
 - **Rewrite** (`applyRegistryImageUpgrade`). The quoted literal on the pin's line, at the column it was
   read, or as the only copy on that line when an earlier edit of the line (a chart version, rewritten
   first) moved it; anything else leaves the file. Only the tag and digest characters change.

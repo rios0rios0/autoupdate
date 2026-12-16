@@ -129,6 +129,43 @@ func chartEdits(tasks []upgradeTask) []appliedEdit {
 	return edits
 }
 
+// imageEdits lists the image references tasks move in .tf files, as the literals are written
+// between the quotes: name, any mirror prefix, tag and digest. A digest appears only when the
+// tag moves with it, since a pin whose tag stays is never planned. A pin in a Terragrunt file
+// has no module tests to follow it.
+func imageEdits(tasks []upgradeTask) []appliedEdit {
+	var edits []appliedEdit
+	for _, task := range tasks {
+		if task.kind != depKindRegistryImage || task.image == nil || !strings.HasSuffix(task.dep.FilePath, ".tf") {
+			continue
+		}
+		pin := task.image.pin
+		edits = append(edits, appliedEdit{
+			file: task.dep.FilePath,
+			old:  pin.written(),
+			new:  pin.rewritten(task.newVersion, task.image.digest),
+		})
+	}
+	return edits
+}
+
+// pinLiteral is what a scanned pin holds between its quotes, as an edit names it: the whole
+// reference for an image pinned in full, the version for any other pin.
+func pinLiteral(dc depWithContent) string {
+	if dc.Kind == depKindRegistryImage && dc.Image != nil {
+		return dc.Image.written()
+	}
+	return dc.Dependency.CurrentVer
+}
+
+// taskLiteral is what a task writes between a pin's quotes, as an edit names it.
+func taskLiteral(task upgradeTask) string {
+	if task.kind == depKindRegistryImage && task.image != nil {
+		return task.image.pin.rewritten(task.newVersion, task.image.digest)
+	}
+	return task.newVersion
+}
+
 // pinKey identifies a scanned pin.
 func pinKey(dep entities.Dependency) string {
 	return strings.Join([]string{dep.FilePath, strconv.Itoa(dep.Line), dep.Name, dep.CurrentVer}, "\x00")
@@ -153,7 +190,7 @@ func pairTestLiterals(
 
 	moving := make(map[string]string, len(tasks))
 	for _, task := range tasks {
-		moving[pinKey(task.dep)] = task.newVersion
+		moving[pinKey(task.dep)] = taskLiteral(task)
 	}
 
 	kept := pairableEdits(edits, pins, moving)
@@ -253,7 +290,7 @@ func conflictingPin(
 ) *entities.Dependency {
 	for index := range pins {
 		dep := &pins[index].Dependency
-		if path.Dir(dep.FilePath) != dir || dep.CurrentVer != edit.old {
+		if path.Dir(dep.FilePath) != dir || pinLiteral(pins[index]) != edit.old {
 			continue
 		}
 		if newVersion, ok := moving[pinKey(*dep)]; !ok || newVersion != edit.new {
