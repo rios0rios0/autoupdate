@@ -123,6 +123,35 @@ func TestApplyUpdatesFollowsDependencyOutputs(t *testing.T) {
 			readRepositoryFile(t, repoDir, "environments/base/dev/terragrunt.hcl"))
 	})
 
+	t.Run("should read path_relative_to_include in a leaf against the file it includes", func(t *testing.T) {
+		t.Parallel()
+
+		// given: the leaf itself declares the dependency, and includes a root two levels up
+		leaf := "include \"root\" {\n  path = find_in_parent_folders(\"root.hcl\")\n}\n\n" +
+			"dependency \"base\" {\n  config_path = \"${get_path_to_repo_root()}//environments/base/${path_relative_to_include()}\"\n}\n\n" +
+			"inputs = {\n  chart_version = dependency.base.outputs.family.chart_version\n}\n"
+		writing := writingConfig("${get_path_to_repo_root()}//stacks/base")
+		repoDir := writeRepository(t, map[string]string{
+			"environments/web/root.hcl":            terragruntConfig("${get_path_to_repo_root()}//stacks/web", ""),
+			"environments/web/dev/terragrunt.hcl":  leaf,
+			"environments/base/dev/terragrunt.hcl": writing,
+			"stacks/web/main.tf":                   chartModuleRelease(),
+			"stacks/web/variables.tf":              rootVariable,
+			"stacks/base/outputs.tf":               familyOutput("var.chart_version"),
+			"stacks/base/variables.tf":             baseVariables,
+		})
+		index := publishing(map[string][]entities.ChartVersion{"example-chart": versions("1.2.0", "1.3.0")})
+		updater := terraform.NewUpdaterRepositoryWithChartsForTest(index)
+
+		// when
+		_, err := updater.ApplyUpdates(t.Context(), repoDir, noModuleSources(), consumerRepo(), withMajors(true))
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, strings.Replace(writing, `"1.2.0"`, `"1.3.0"`, 1),
+			readRepositoryFile(t, repoDir, "environments/base/dev/terragrunt.hcl"))
+	})
+
 	t.Run("should follow a dependency whose source names a variant per cloud", func(t *testing.T) {
 		t.Parallel()
 

@@ -156,8 +156,7 @@ func (t *terragruntScan) dependencyUnit(unit terragruntUnit, name string) (terra
 		if !found {
 			continue
 		}
-		context := pathContext{dir: unit.dir, configDir: path.Dir(config.file.path)}
-		resolved, ok := localPathIn(context, expr)
+		resolved, ok := localPathIn(unit.pathContext(config), expr)
 		if !ok || strings.Contains(resolved, sourceSegmentPlaceholder) {
 			return terragruntUnit{}, fmt.Sprintf("the `config_path` of the dependency `%s` is computed", name)
 		}

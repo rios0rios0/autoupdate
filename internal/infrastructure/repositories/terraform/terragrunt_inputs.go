@@ -285,7 +285,22 @@ func (t *terragruntScan) unit(configPath string) terragruntUnit {
 
 // sourcePath reads the unit's source, in the context of the file it is written in.
 func (u terragruntUnit) sourcePath() (string, bool) {
-	return localPathIn(pathContext{dir: u.dir, configDir: path.Dir(u.sourceFile.file.path)}, u.source)
+	return localPathIn(u.pathContext(u.sourceFile), u.source)
+}
+
+// pathContext is where a path written in config, one of the unit's configurations, is read.
+// path_relative_to_include() is relative to the included file: config's own directory when
+// config is included, and that of the first file the unit includes when config is the unit's
+// own -- unreadable then when it includes nothing that resolved.
+func (u terragruntUnit) pathContext(config *terragruntConfig) pathContext {
+	configDir := path.Dir(config.file.path)
+	if config != u.configs[0] {
+		return pathContext{dir: u.dir, configDir: configDir}
+	}
+	if len(u.configs) > 1 {
+		return pathContext{dir: u.dir, configDir: path.Dir(u.configs[1].file.path)}
+	}
+	return pathContext{dir: u.dir, configDir: ""}
 }
 
 // computed reports whether the unit's source has a segment Terragrunt computes.
