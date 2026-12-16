@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed the failure list at the end of `autoupdate run` leaving out that restoring the clone failed after an updater failed, which is why the repository''s remaining updaters were skipped and its pull request was not opened'
+time: '2026-12-16T04:31:52.967210051Z'
