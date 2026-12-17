@@ -24,7 +24,6 @@ import (
 const (
 	updaterName          = "csharp"
 	dotnetVersionTimeout = 15 * time.Second
-	scriptFileMode       = 0o700
 
 	// dotnetVersionMarker is the variable the upgrade script spells its
 	// "the SDK pin moved" marker after.

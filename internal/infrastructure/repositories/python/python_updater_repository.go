@@ -30,7 +30,6 @@ const (
 	// and pull request text.
 	runtimeName      = "Python"
 	pyVersionTimeout = 15 * time.Second
-	scriptFileMode   = 0o700
 
 	// Branch name patterns for Python updates. One format is used when the
 	// Python runtime version itself is being bumped; the other is used when
