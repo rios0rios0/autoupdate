@@ -22,6 +22,30 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-17
+
+### Added
+
+- added a build provenance check to `install.sh`: when the GitHub CLI (`2.51.0` or later) holds a token for GitHub, `gh attestation verify` must prove that the shared Go binary workflow of `rios0rios0/pipelines` built the archive from this repository on a GitHub-hosted runner, or nothing is installed; `--attestation` (or `AUTOUPDATE_ATTESTATION`) is `auto` by default, which warns and relies on the checksum alone when `gh` is missing, too old or holds no token, and for a release before `1.9.0` named with `--version`, while `require` fails in those cases and `skip` turns the check off
+- added the build provenance check to `self-update`: from `1.10.0` on, `autoupdate self-update` installs a release only once `gh attestation verify` proves that the Go binary workflow of `rios0rios0/pipelines` built it, from the `attestation.jsonl` of the release with no token, or through the GitHub API when `gh` holds one; `AUTOUPDATE_ATTESTATION` sets what happens when `gh` cannot verify it, as it does for `install.sh`
+- added the module tests to the image references the Terraform updater moves: each quoted literal in a module's `tests` directory identical to an image reference the module's `.tf` file pins now moves with it, mirror prefix kept and digest moved only together with its tag, bare tags an `autoupdate:image` marker names included (a variable default, a `set` value or a `tag` in `values`), so a bumped image default no longer fails the module's own `terraform test`
+- added the release's `attestation.jsonl` to the build provenance check of `install.sh`: `gh attestation verify --bundle` reads the attestation from the file the release publishes beside its archives, so the check needs no token and sends no request to the GitHub API. A release published without that file is still verified through the API when `gh` holds a token, and otherwise warned about (`auto`) or refused (`require`)
+
+### Changed
+
+- changed the Go module `github.com/rios0rios0/cliforge` from `v0.5.6` to `v0.6.0`
+- changed the Go modules `github.com/go-git/go-git/v5` from `v5.19.4` to `v5.19.5`, `github.com/hashicorp/hcl/v2` from `v2.25.0` to `v2.26.0` and `gitlab.com/gitlab-org/api/client-go/v3` from `v3.68.0` to `v3.69.0`
+- wrote the upgrade scripts `bash` runs with mode `0600` instead of `0700`: `bash` reads them by path, so they need no execute bit
+
+### Fixed
+
+- fixed the Dockerfile updater rewriting the wrong text when the reference it moves also ends a longer reference or appears in a comment before its clause: a reference is now rewritten only where it starts and ends the image of a `FROM` line, so `cache.ghcr.io/example/app:1.2.3` or `# built on ghcr.io/example/app:1.2.3` is no longer moved in place of `FROM ghcr.io/example/app:1.2.3`
+
+### Security
+
+- refused an image repository name or tag outside the OCI Distribution grammar before sending its registry any request, so a name read from an updated repository's files can no longer move a tag or digest lookup to another path on the registry's host, or its token to another scope
+- stopped `install.sh` from installing a release of `1.10.0` or later on its checksum alone when its `attestation.jsonl` could not be downloaded and `gh` held no token: every such release publishes the file, so attestation mode `auto` now refuses it as `require` does, and the error names `gh auth login` and `GH_TOKEN`, which let `gh` verify the archive through the GitHub API instead
+
 ## [1.9.0] - 2026-12-16
 
 ### Added

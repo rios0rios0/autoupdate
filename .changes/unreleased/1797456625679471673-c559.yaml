@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added the module tests to the image references the Terraform updater moves: each quoted literal in a module''s `tests` directory identical to an image reference the module''s `.tf` file pins now moves with it, mirror prefix kept and digest moved only together with its tag, bare tags an `autoupdate:image` marker names included (a variable default, a `set` value or a `tag` in `values`), so a bumped image default no longer fails the module''s own `terraform test`'
-time: '2026-12-16T21:30:25.679370481Z'
