@@ -24,8 +24,8 @@ import (
 const (
 	updaterName       = "golang"
 	goVersionTimeout  = 15 * time.Second
-	scriptFileMode    = 0o700
-	goDirectiveFields = 2 // expected number of fields in "go <version>"
+	scriptFileMode    = 0o600 // bash reads the upgrade script by path, so it needs no execute bit
+	goDirectiveFields = 2     // expected number of fields in "go <version>"
 
 	// goVersionMarker is the variable the upgrade script spells its
 	// "the go directive moved" marker after.

@@ -1,0 +1,3 @@
+kind: 'Security'
+body: 'refused an image repository name or tag outside the OCI Distribution grammar before sending its registry any request, so a name read from an updated repository''s files can no longer move a tag or digest lookup to another path on the registry''s host, or its token to another scope'
+time: '2026-12-17T18:25:00.153064684Z'

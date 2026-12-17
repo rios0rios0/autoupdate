@@ -58,8 +58,17 @@ var ErrManifestNotFound = errors.New("the registry holds no manifest for the ref
 func (r *RegistryRepository) ManifestDigest(
 	ctx context.Context, registry, repository, reference string,
 ) (string, error) {
+	if err := checkRepository(repository); err != nil {
+		return "", err
+	}
+	if err := checkTag(reference); err != nil {
+		return "", err
+	}
 	host := APIHost(registry)
 	base := &url.URL{Scheme: httpsScheme, Host: host, Path: "/"}
+	// #nosec G125 -- checkRepository and checkTag let through only a repository name and a
+	// tag the OCI Distribution specification allows: the name's slashes are the path's own,
+	// which url.PathEscape would turn into %2F.
 	target := base.JoinPath("v2", repository, "manifests", reference)
 	session := &registrySession{repository: r, host: host, scope: "repository:" + repository + ":pull"}
 

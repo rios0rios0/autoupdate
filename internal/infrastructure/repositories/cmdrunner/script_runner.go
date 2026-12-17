@@ -9,11 +9,10 @@ import (
 	logger "github.com/sirupsen/logrus"
 )
 
-// scriptFileMode is the mode the generated script is written with. The owner
-// execute bit is set even though the script is handed to bash by path rather
-// than executed directly, so that a developer reproducing a failed run can
-// invoke the file they were shown.
-const scriptFileMode = 0o700
+// scriptFileMode is the mode the generated script is written with: read and
+// write for the owner alone. bash reads the script by path, so it needs no
+// execute bit, and the script goes away with its directory once the run ends.
+const scriptFileMode = 0o600
 
 // ScriptRun describes one generated-script execution.
 type ScriptRun struct {

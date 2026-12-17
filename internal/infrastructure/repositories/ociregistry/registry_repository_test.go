@@ -373,4 +373,50 @@ func TestRegistryRepositoryListTagsRefusals(t *testing.T) {
 		// then
 		require.ErrorIs(t, err, storeErr)
 	})
+
+	t.Run("should fail without asking the registry when the repository is not a repository name", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- names that would move the request to another path, or the token to another scope
+		var requests atomic.Int32
+		client, host := newRegistry(t, &credentialStoreStub{}, func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			writeTags(w, "1.0.0")
+		})
+		names := []string{"team/../admin", "../v2/team/api", "team/api:push", "Team/API", "team//api", "team/api/", ""}
+
+		for _, name := range names {
+			// when
+			tags, err := client.ListTags(t.Context(), host, name)
+
+			// then
+			require.ErrorIs(t, err, ociregistry.ErrInvalidReference, "name %q", name)
+			assert.Nil(t, tags)
+		}
+		assert.Zero(t, requests.Load(), "no request may leave for a name outside the grammar")
+	})
+}
+
+func TestRegistryRepositoryListTagsRepositoryNames(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should list the tags of a name using every separator the specification allows", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		const name = "my.team/web_app__v2/api-server--x"
+		var path string
+		client, host := newRegistry(t, &credentialStoreStub{}, func(w http.ResponseWriter, r *http.Request) {
+			path = r.URL.Path
+			writeTags(w, "1.0.0")
+		})
+
+		// when
+		tags, err := client.ListTags(t.Context(), host, name)
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t, []string{"1.0.0"}, tags)
+		assert.Equal(t, "/v2/"+name+"/tags/list", path)
+	})
 }

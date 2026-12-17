@@ -53,6 +53,21 @@ var (
 	// ErrUnexpectedResponse is returned when the registry answers something that is not a
 	// tag list.
 	ErrUnexpectedResponse = errors.New("unexpected answer from the registry")
+
+	// ErrInvalidReference is returned, before any request is sent, for a repository name or
+	// a tag the OCI Distribution specification does not allow.
+	ErrInvalidReference = errors.New("not a valid image reference")
+)
+
+var (
+	// repositoryComponentPattern is one component of a repository name, as the OCI
+	// Distribution specification defines it. A name is such components joined by slashes,
+	// so it holds no empty, "." or ".." component, and no character a URL path or a token
+	// scope reads as anything but itself.
+	repositoryComponentPattern = regexp.MustCompile(`^[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*$`)
+
+	// tagPattern is a tag, as the OCI Distribution specification defines it.
+	tagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
 )
 
 // nextLinkPattern reads the next page's address out of a `Link` header, which the OCI
@@ -123,8 +138,14 @@ func (anonymousCredentials) Lookup(context.Context, string) (Credential, error) 
 
 // ListTags implements repositories.ImageRegistryRepository.
 func (r *RegistryRepository) ListTags(ctx context.Context, registry, repository string) ([]string, error) {
+	if err := checkRepository(repository); err != nil {
+		return nil, err
+	}
 	host := APIHost(registry)
 	base := &url.URL{Scheme: httpsScheme, Host: host, Path: "/"}
+	// #nosec G125 -- checkRepository let through only a repository name the OCI Distribution
+	// specification allows, whose slashes are the path's own: url.PathEscape would turn them
+	// into %2F, which no registry reads as a path.
 	page := base.JoinPath("v2", repository, "tags", "list")
 	page.RawQuery = url.Values{"n": {tagPageSize}}.Encode()
 	session := &registrySession{repository: r, host: host, scope: "repository:" + repository + ":pull"}
@@ -152,6 +173,27 @@ func (r *RegistryRepository) ListTags(ctx context.Context, registry, repository 
 	}
 
 	return tags, nil
+}
+
+// checkRepository fails unless repository is a repository name the OCI Distribution
+// specification allows. The names come from the files of the repositories being updated, so
+// this is what keeps one from moving a request to another path on the registry's host, or
+// its token to another scope.
+func checkRepository(repository string) error {
+	for component := range strings.SplitSeq(repository, "/") {
+		if !repositoryComponentPattern.MatchString(component) {
+			return fmt.Errorf("%w: %q is not a repository name", ErrInvalidReference, repository)
+		}
+	}
+	return nil
+}
+
+// checkTag fails unless tag is a tag the OCI Distribution specification allows.
+func checkTag(tag string) error {
+	if !tagPattern.MatchString(tag) {
+		return fmt.Errorf("%w: %q is not a tag", ErrInvalidReference, tag)
+	}
+	return nil
 }
 
 // APIHost returns the host registry's API answers on. Docker Hub is named `docker.io` in an
