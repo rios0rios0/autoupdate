@@ -22,7 +22,6 @@ const (
 	// and pull request text.
 	runtimeName        = "Node.js"
 	nodeVersionTimeout = 15 * time.Second
-	scriptFileMode     = 0o700
 
 	// nodeVersionMarker is the variable the upgrade script spells its
 	// "the version pin moved" marker after.
