@@ -1,3 +1,0 @@
-kind: 'Changed'
-body: 'wrote the upgrade scripts `bash` runs with mode `0600` instead of `0700`: `bash` reads them by path, so they need no execute bit'
-time: '2026-12-17T18:25:00.154843411Z'

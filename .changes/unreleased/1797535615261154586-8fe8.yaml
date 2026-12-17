@@ -1,3 +1,0 @@
-kind: 'Added'
-body: 'added the build provenance check to `self-update`: from `1.10.0` on, `autoupdate self-update` installs a release only once `gh attestation verify` proves that the Go binary workflow of `rios0rios0/pipelines` built it, from the `attestation.jsonl` of the release with no token, or through the GitHub API when `gh` holds one; `AUTOUPDATE_ATTESTATION` sets what happens when `gh` cannot verify it, as it does for `install.sh`'
-time: '2026-12-17T19:26:55.261103387Z'
