@@ -31,7 +31,7 @@ Note: The CI/CD pipeline automatically uses these scripts via the reusable workf
 ### Usage Modes
 - **Single repository**: `./bin/autoupdate .` or `./bin/autoupdate [path]` — updates dependencies in a local repository, detects project type, and creates a PR. `local` is a hidden, deprecated alias kept so the bare word is not read as a path; do not use it
 - **Batch (run) mode**: `./bin/autoupdate run` — reads config file, discovers repositories from all configured providers and orgs, and creates update PRs
-- **Self-update**: `./bin/autoupdate self-update` — downloads and installs the latest release from GitHub
+- **Self-update**: `./bin/autoupdate self-update` — downloads and installs the latest release from GitHub, once its checksums match and `gh attestation verify` proves its build provenance (`AUTOUPDATE_ATTESTATION`)
 - **Version**: `./bin/autoupdate version` — prints the current build version
 
 ### Installation
