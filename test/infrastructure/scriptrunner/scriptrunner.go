@@ -19,8 +19,11 @@ import (
 )
 
 const (
-	scriptMode = 0o700
-	stubMode   = 0o700
+	// scriptMode is read and write for the owner alone: the interpreter reads the
+	// fragment by path, so it needs no execute bit.
+	scriptMode = 0o600
+	// stubMode makes a stub executable, as a command found on PATH must be.
+	stubMode = 0o700
 	// dirMode keeps the scratch directories owner-only: everything the runner
 	// creates lives under t.TempDir() and is read by this process alone, so the
 	// group bit would grant access nothing asks for.
@@ -120,6 +123,8 @@ func writeStubs(t *testing.T, workDir string, names []string) string {
 	for _, name := range names {
 		path := filepath.Join(stubDir, name)
 		body := "#!/bin/sh\necho \"stub " + name + " $*\"\nexit 0\n"
+		// #nosec G306 -- a stub stands in for a command found on PATH, so it has to be
+		// executable; it is the owner's alone, under t.TempDir().
 		require.NoError(t, os.WriteFile(path, []byte(body), stubMode))
 	}
 

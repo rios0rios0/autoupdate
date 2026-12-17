@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -137,6 +138,35 @@ func TestRegistryRepositoryManifestDigest(t *testing.T) {
 
 		// then
 		require.ErrorIs(t, err, ociregistry.ErrUnauthorized)
+	})
+
+	t.Run("should fail without asking the registry when the tag or the repository is not one", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		var requests atomic.Int32
+		client, host := newRegistry(t, &credentialStoreStub{}, func(w http.ResponseWriter, _ *http.Request) {
+			requests.Add(1)
+			w.Header().Set("Docker-Content-Digest", indexDigest)
+		})
+		references := [][2]string{
+			{"team/api", "../../admin"},
+			{"team/api", "1.2.3/../../x"},
+			{"team/api", ".1.2.3"},
+			{"team/api", "1.2.3?n=1"},
+			{"team/api", strings.Repeat("a", 129)},
+			{"team/api", ""},
+			{"team/../admin", "1.2.3"},
+		}
+
+		for _, reference := range references {
+			// when
+			_, err := client.ManifestDigest(t.Context(), host, reference[0], reference[1])
+
+			// then
+			require.ErrorIs(t, err, ociregistry.ErrInvalidReference, "reference %q", reference)
+		}
+		assert.Zero(t, requests.Load(), "no request may leave for a reference outside the grammar")
 	})
 }
 
