@@ -672,22 +672,24 @@ unless it proves that this workflow built the archive from `rios0rios0/autoupdat
 GitHub-hosted runner.
 
 `gh` reads the attestation from the `attestation.jsonl` published with the release, so it needs
-no token and sends no request to the GitHub API. Releases published before the workflow attached
-that file, `1.9.0` among them, carry none, and for them `gh` fetches the attestation from the
-API. The script lets it do that only with a token for github.com, from `gh auth login` or
-`GH_TOKEN`: without one, `gh` would draw on the API's anonymous limit of 60 requests an hour per
-address, which the jobs of a CI runner pool share. In GitHub Actions, give the step
-`GH_TOKEN: ${{ github.token }}` for those releases, as the [CI examples](#cicd-integration-cronjob)
-do.
+no token and sends no request to the GitHub API. Every release from `1.10.0` on publishes that
+file, and when it cannot be downloaded the script installs nothing, in every mode but `skip`,
+unless `gh` holds a token to fetch the attestation from the API instead. Releases published
+before the workflow attached the file, `1.9.0` among them, carry none, and for them `gh`
+fetches the attestation from the API. The script lets it do that only with a token for
+github.com, from `gh auth login` or `GH_TOKEN`: without one, `gh` would draw on the API's
+anonymous limit of 60 requests an hour per address, which the jobs of a CI runner pool share. In
+GitHub Actions, give the step `GH_TOKEN: ${{ github.token }}` for those releases, as the
+[CI examples](#cicd-integration-cronjob) do.
 
 `--attestation` (or `AUTOUPDATE_ATTESTATION`) sets what happens when the script cannot verify the
 archive:
 
 - `auto` (the default) warns and relies on the checksum alone when `gh` is missing or older than
-  `2.51.0`, when the release carries no `attestation.jsonl` and `gh` holds no token, and for a
-  release older than `1.9.0` named with `--version`. The latest release is never exempted for
-  its age, but without a token it is installed on its checksum alone when it carries no
-  `attestation.jsonl`, which `require` refuses.
+  `2.51.0`, when a release older than `1.10.0` carries no `attestation.jsonl` and `gh` holds no
+  token, and for a release older than `1.9.0` named with `--version`. The latest release is
+  never exempted for its age; without a token, though, one older than `1.10.0` is installed on
+  its checksum alone, which `require` refuses.
 - `require` fails in each of those cases instead, before downloading the archive.
 - `skip` never verifies the attestation.
 
