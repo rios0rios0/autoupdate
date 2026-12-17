@@ -634,7 +634,7 @@ wget -qO- https://raw.githubusercontent.com/rios0rios0/autoupdate/main/install.s
 
 The script finds the latest release on github.com instead of the GitHub API, so it needs no token,
 and it installs the archive only when its SHA-256 matches the `checksums.txt` published with the
-release. When the GitHub CLI holds a token, it also verifies the archive's build provenance (see
+release. When the GitHub CLI is installed, it also verifies the archive's build provenance (see
 [Build Provenance](#build-provenance)). To read the script before it runs, download it first:
 
 ```bash
@@ -666,23 +666,30 @@ curl -fsSL https://raw.githubusercontent.com/rios0rios0/autoupdate/main/install.
 
 From `1.9.0` on, every release archive carries a GitHub artifact attestation, signed by the
 shared Go binary workflow of [rios0rios0/pipelines](https://github.com/rios0rios0/pipelines)
-that built it. When the [GitHub CLI](https://cli.github.com/) (`2.51.0` or later) holds a token
-for github.com, from `gh auth login` or `GH_TOKEN`, the script runs `gh attestation verify` on the
-archive after the checksum, and installs nothing unless it proves that this workflow built the
-archive from `rios0rios0/autoupdate` on a GitHub-hosted runner. `--attestation` (or
-`AUTOUPDATE_ATTESTATION`) sets what happens when the script cannot verify it:
+that built it. When the [GitHub CLI](https://cli.github.com/) (`2.51.0` or later) is installed,
+the script runs `gh attestation verify` on the archive after the checksum, and installs nothing
+unless it proves that this workflow built the archive from `rios0rios0/autoupdate` on a
+GitHub-hosted runner.
 
-- `auto` (the default) warns and relies on the checksum alone when `gh` is missing, older than
-  `2.51.0` or holds no token, and for a release older than `1.9.0` named with `--version`. The
-  latest release is never let off for its age, so marking an old release as the latest cannot
-  turn the check off.
-- `require` fails in each of those cases instead, before downloading anything.
+`gh` reads the attestation from the `attestation.jsonl` published with the release, so it needs
+no token and sends no request to the GitHub API. Releases published before the workflow attached
+that file, `1.9.0` among them, carry none, and for them `gh` fetches the attestation from the
+API. The script lets it do that only with a token for github.com, from `gh auth login` or
+`GH_TOKEN`: without one, `gh` would draw on the API's anonymous limit of 60 requests an hour per
+address, which the jobs of a CI runner pool share. In GitHub Actions, give the step
+`GH_TOKEN: ${{ github.token }}` for those releases, as the [CI examples](#cicd-integration-cronjob)
+do.
+
+`--attestation` (or `AUTOUPDATE_ATTESTATION`) sets what happens when the script cannot verify the
+archive:
+
+- `auto` (the default) warns and relies on the checksum alone when `gh` is missing or older than
+  `2.51.0`, when the release carries no `attestation.jsonl` and `gh` holds no token, and for a
+  release older than `1.9.0` named with `--version`. The latest release is never exempted for
+  its age, but without a token it is installed on its checksum alone when it carries no
+  `attestation.jsonl`, which `require` refuses.
+- `require` fails in each of those cases instead, before downloading the archive.
 - `skip` never verifies the attestation.
-
-Without a token `gh` would still verify, but through the GitHub API's anonymous limit of 60
-requests an hour per address, which the jobs of a CI runner pool share; the script never runs it
-without one. In GitHub Actions, give the step `GH_TOKEN: ${{ github.token }}`, as the
-[CI examples](#cicd-integration-cronjob) do.
 
 ### Download with the GitHub CLI
 
@@ -701,11 +708,16 @@ tar -xzf autoupdate-*-linux-amd64.tar.gz autoupdate
 `gh` authenticates its requests, so they do not share the GitHub API's anonymous limit of 60
 requests an hour per address; in GitHub Actions, give the step `GH_TOKEN: ${{ github.token }}`.
 
+For a release that publishes `attestation.jsonl`, add `--pattern attestation.jsonl` to the
+download and `--bundle attestation.jsonl` to `gh attestation verify`, which then reads the
+attestation from that file rather than from the API.
+
 ### Download Pre-built Binaries
 
 Download pre-built binaries from the [releases page](https://github.com/rios0rios0/autoupdate/releases),
 and before running one, check its archive against the `checksums.txt` of its release and, from
-`1.9.0` on, its build provenance with `gh attestation verify`, as above.
+`1.9.0` on, its build provenance with `gh attestation verify`, as above: with the release's
+`attestation.jsonl` and `--bundle`, that needs no token.
 
 ## Configuration
 
@@ -1202,7 +1214,7 @@ jobs:
       - name: 'Download Autoupdate'
         run: curl -fsSL https://raw.githubusercontent.com/rios0rios0/autoupdate/main/install.sh | sh -s -- --install-dir .
         env:
-          GH_TOKEN: ${{ github.token }}  # lets install.sh verify the build provenance
+          GH_TOKEN: ${{ github.token }}  # lets install.sh verify a release without attestation.jsonl
       - run: ./autoupdate run
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -1274,7 +1286,7 @@ jobs:
       - name: 'Download Autoupdate'
         run: curl -fsSL https://raw.githubusercontent.com/rios0rios0/autoupdate/main/install.sh | sh -s -- --install-dir .
         env:
-          GH_TOKEN: ${{ github.token }}  # lets install.sh verify the build provenance
+          GH_TOKEN: ${{ github.token }}  # lets install.sh verify a release without attestation.jsonl
       - run: ./autoupdate run --shard "${{ matrix.shard }}/4"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
