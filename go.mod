@@ -3,8 +3,8 @@ module github.com/rios0rios0/autoupdate
 go 1.27.5
 
 require (
-	github.com/go-git/go-git/v5 v5.19.4
-	github.com/hashicorp/hcl/v2 v2.25.0
+	github.com/go-git/go-git/v5 v5.19.5
+	github.com/hashicorp/hcl/v2 v2.26.0
 	github.com/kevinburke/ssh_config v1.6.0
 	github.com/rios0rios0/cliforge v0.5.6
 	github.com/rios0rios0/gitforge/v4 v4.9.4
@@ -48,7 +48,7 @@ require (
 	github.com/skeema/knownhosts v1.3.3 // indirect
 	github.com/spf13/pflag v1.1.0 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
-	gitlab.com/gitlab-org/api/client-go/v3 v3.68.0 // indirect
+	gitlab.com/gitlab-org/api/client-go/v3 v3.69.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
