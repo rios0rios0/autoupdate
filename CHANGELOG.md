@@ -22,6 +22,21 @@ Exceptions are acceptable depending on the circumstances (critical bug fixes tha
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-23
+
+### Added
+
+- added `.github/CODEOWNERS` naming `@rios0rios0` the code owner of every path, so the code-owner review the default branch requires needs the owner's approval
+
+### Changed
+
+- changed the Go module `github.com/rios0rios0/gitforge/v4` from `v4.9.4` to `v4.10.0`
+- changed the Go module `gitlab.com/gitlab-org/api/client-go/v3` from `v3.69.0` to `v3.70.1`
+
+### Removed
+
+- removed the unused `scriptFileMode` constants of the C#, Java, JavaScript, Python and Ruby updaters: nothing has read them since those updaters began writing their upgrade scripts through `cmdrunner`, which writes them with its own `0600` mode
+
 ## [1.10.0] - 2026-12-17
 
 ### Added

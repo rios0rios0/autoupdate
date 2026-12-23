@@ -1,3 +1,0 @@
-kind: 'Removed'
-body: 'removed the unused `scriptFileMode` constants of the C#, Java, JavaScript, Python and Ruby updaters: nothing has read them since those updaters began writing their upgrade scripts through `cmdrunner`, which writes them with its own `0600` mode'
-time: '2026-12-17T20:51:30.116963029Z'
