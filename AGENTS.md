@@ -52,7 +52,7 @@ Cobra CLI (controllers) -> Commands (domain logic) -> Repositories (ports/adapte
 - **Exit status**: a controller's `Execute` returns its command's failure (`entities.Controller`, and `LocalController` alike), every command runs it through `RunE` and `runtimeFailure`, and `main` logs the error and exits non-zero. `runtimeFailure` silences cobra's usage and its own `Error:` line for such a failure only: the command line was already accepted, so a mistake in it still prints the usage. A failure a controller only logs exits 0, which is how `autoupdate run` hid broken repositories from the job that ran it
 - **DI registration**: `internal/container.go` registers all layers bottom-up (repos -> entities -> commands -> controllers)
 - **Domain commands**: `internal/domain/commands/` — `LocalCommand` (single repo), `RunCommand` (batch mode), `SelfUpdateCommand`, and `VersionCommand`
-- **Domain ports**: `internal/domain/repositories/` — `UpdaterRepository`, `LocalUpdater`, `BuildLimiter`, `ProviderRepository`, `CredentialResolver` (an alias of gitforge's), `GitCredentialResolver`, `OriginRepository`, `ImageRegistryRepository`, and `SelfUpdateRepository` interfaces
+- **Domain ports**: `internal/domain/repositories/` — `UpdaterRepository`, `LocalUpdater`, `PathScoper`, `BuildLimiter`, `ProviderRepository` and `CredentialResolver` (aliases of gitforge's), `GitCredentialResolver`, `OriginRepository`, `APITokenProvider`, `ImageRegistryRepository`, `ImageManifestRepository`, `ChartIndexRepository`, and `SelfUpdateRepository`
 - **Infrastructure adapters**: `internal/infrastructure/repositories/` — updater implementations per ecosystem, plus `cmdrunner` (shared command execution), `gitlocal` (go-git operations for local and batch modes), `ociregistry` (container registry tag lists through the OCI Distribution API, with the Docker configuration's credentials), `helmchart` (the versions a Helm chart repository publishes: an `https://` repository's `index.yaml` or an `oci://` chart's tags, read anonymously and once per run), and `selfupdate`
 - **Support utilities**: `internal/support/` — filesystem helpers (including the shared repository walkers, see below), remote file checker bridging `langforge` with `gitforge`, repo config loader for per-repo opt-out, and the shared changelog writer (see below)
 - **Registries**: `provider_registry.go` (abstract factory for Git providers) and `updater_registry.go` (holds all updater implementations)
@@ -392,9 +392,9 @@ Every `CHANGELOG.md` edit goes through one `changelogDocument` (`internal/suppor
 which reads and writes `[Unreleased]` with one heading rule and records each bullet's line span,
 continuation lines included. A rewritten bullet keeps its marker, indentation and line ending; new
 bullets go **after the last continuation line** of the last `### Changed` bullet, and a missing
-`### Changed` is created in Keep a Changelog order. gitforge's `InsertChangelogEntry` stopped at the
-first line that was not a bullet, which put new entries between a wrapped bullet and the rest of its
-sentence; it is no longer called.
+`### Changed` is created in Keep a Changelog order. Do not call gitforge's `InsertChangelogEntry`: it
+inserts at the first line that is not a bullet, which lands between a wrapped bullet and the rest of
+its sentence.
 
 chlog (`internal/support/chlog.go` + `internal/domain/entities/chlog.go`) is detected from a
 `.chlog.yaml`/`.chlog.yml` or a `.changes/unreleased/` directory. When detected, entries become one
@@ -428,14 +428,11 @@ cannot tell which of the two it is getting.
 
 The rule is a **deny list**, `skippedWalkDirs` in `internal/support/walk_skip.go`, and the direction
 matters. These walkers feed dependency *discovery*, where a default of "skip" fails silently: nothing
-is found, no error is raised, and the run reports success with zero upgrades. The previous rule
-skipped every directory whose name began with a dot, conflating "hidden" with "not the repository's
-own source"; `.github/workflows/ci.yaml` is both hidden and the repository's own source, so the
-pipeline updater could never upgrade a GitHub Actions workflow on the clone-based path even though
-`langforge`'s detector had just matched the repository through the provider API. Do **not** replace
-the deny list with an allow list of hidden directories that matter, and do not add an opt-in
-parameter or a second walker variant: the bug *was* a missing entry in an implicit allow list, and an
-opt-in leaves the blind behaviour as the default every future caller inherits. A forgotten deny-list
+is found, no error is raised, and the run reports success with zero upgrades. "Hidden" does not mean
+"not the repository's own source": `.github/workflows/ci.yaml` is both, and the pipeline updater must
+see it. Do **not** replace the deny list with an allow list of hidden directories that matter, and do
+not add an opt-in parameter or a second walker variant: a missing allow-list entry fails silently, and
+an opt-in leaves the blind behaviour as the default every future caller inherits. A forgotten deny-list
 entry costs a slower walk and at worst a match inside a derived tree — loud, and visible in the diff.
 
 Every entry names a tree the repository does not author: version-control metadata, vendored code
@@ -526,9 +523,9 @@ a repository that had moved past the release feed. The feeds answer a narrower q
 nodejs.org/dist reports the newest *LTS* line, the Java feed the newest *LTS* JDK, the Python and Ruby
 feeds the newest *stable* series, so a repository on Node 26 or JDK 27 is ahead of "latest".
 
-The Java feed is endoflife.date's `eclipse-temurin` product. Its `java` product, which the updater read
-before, is gone and answers 404, and since a failed lookup only means "leave the pin alone", every
-`.java-version` silently stopped moving. Temurin names a release by more than the JDK version:
+The Java feed is endoflife.date's `eclipse-temurin` product. Its `java` product answers 404, and a
+failed lookup only means "leave the pin alone", so pointing at it would silently freeze every
+`.java-version`. Temurin names a release by more than the JDK version:
 `25.0.4.1+1` is JDK 25.0.4 rebuilt once, build 1. `jdkVersion` (`java/version_fetcher.go`) therefore
 trims the name to `MAJOR.MINOR.PATCH` before it reaches `.java-version`, the branch name and the
 commit message, and refuses a name it cannot read rather than writing it. The fetcher also takes
@@ -543,9 +540,8 @@ rewritten. `support.VersionGuardScript()` emits the bash counterpart —
 <version> [tag-pattern]` for Dockerfile base images, where one file may pin an image several times and
 the `sed` that rewrites them compares nothing. `internal/support/version_test.go` runs the same table
 through both implementations, so they cannot drift. That table is the only thing keeping the two
-halves honest, so a new comparison rule needs rows that would actually tell them apart — the
-single-digit `rc.1`/`rc.2` rows it started with agreed under both string and semver ordering, which is
-how a lexical pre-release comparison survived in the bash half. Any script fragment that calls a guard must emit
+halves honest, so a new comparison rule needs rows that would actually tell them apart — `rc.1`/`rc.2`
+agree under string and semver ordering, `rc.2`/`rc.10` do not. Any script fragment that calls a guard must emit
 `VersionGuardScript()` itself rather than inheriting the definition from whatever ran before it.
 
 Comparison follows Semantic Versioning precedence on both sides: a final release outranks any
@@ -740,10 +736,9 @@ run moved four security pins onto pre-releases, and the log4j2 one silently drop
 remediate, in a pull request titled as a dependency update.
 
 Both goals also pass `-DallowMajorUpdates`, taken from `MAVEN_ALLOW_MAJOR` and carrying the
-resolved `allow_major_updates` rather than a literal. It was hardcoded `false` when the
-guard shipped; that is now the opt-out rather than the default, because the fix for a
-serious CVE is often only in the next major. The pre-release filtering above is independent
-of it and applies in both modes.
+resolved `allow_major_updates` rather than a literal, because the fix for a serious CVE is often
+only in the next major. The pre-release filtering above is independent of it and applies in both
+modes.
 
 **Majors — only when `allow_major_updates` is off.** Everything in this paragraph is the
 opt-out path; on the default path the guard is not emitted at all.
@@ -795,8 +790,7 @@ compatible revision by itself; the explicit raise is what breaks it.
 There is nothing in a version string to predict that from, so the guard verifies instead. It
 asks `go vet ./...` — **not** `go build ./...`: a module can hold no non-test Go files at all
 (a test harness is exactly that shape), and for one of those `go build ./...` compiles nothing,
-finds nothing wrong and exits zero while the test packages fail to build. Checking with
-`go build` is how this reached released pull requests.
+finds nothing wrong and exits zero while the test packages fail to build.
 
 When the answer changed from yes to no it puts back the indirect requirements this run raised
 — the derived half of the graph, which `go mod tidy` recomputes anyway, so the direct upgrades
@@ -852,8 +846,8 @@ patch number means unfinished, whatever word follows; `+incompatible` is build m
 reports the newest *finished* release: a major that has since published `v2.1.0-rc.1` is still
 offered at `v2.0.0`, and a major with only pre-releases is a miss that ends the walk. The walk is
 capped at 100 majors. The cap exists to stop a registry that never stops answering, not to decide
-how far behind a dependency may be — at 8 it did the second, and go-github, which publishes more
-than a major a month, was offered at v74 to a repository on v66 while v93 was current.
+how far behind a dependency may be: modules such as go-github publish more than a major a month,
+and a low cap offers them a stale major.
 
 **A major is offered at the path its own `go.mod` declares.** A registry lists a repository's tags
 under every path that leads to it, including one the module no longer answers to: charmbracelet
@@ -927,13 +921,13 @@ wholesale, so migrating `github.com/x/lib` to `/v3` deletes every file under
 `vendor/github.com/x/lib/` beside the new `vendor/github.com/x/lib/v3/`. The provider commit APIs
 the branch is created through express added and edited files only — GitHub ignores the change type
 altogether — so the deletions are not pushed: the branch starts from the base, which has those
-files, and they stay on it. Refusing them instead, as the preparation used to, meant a repository
-that vendors never got a branch, and since nothing persists between runs, every nightly run
-repeated the whole preparation to end on the same refusal. `collectMigrationChanges` reports what
-it left in place, and the row's note — copied into the commit message the provider prefills the
-pull request with — says the old module's vendored files are still under `vendor/`, that the
-provider API cannot delete files, and that `go mod vendor` removes them. It goes last, but takes its
-room from the note before it rather than being cut (`withStandingNote`), because a compiler error
+files, and they stay on it. Refusing them would deny every vendoring repository its branch, and
+since nothing persists between runs, every nightly run would repeat the whole preparation to end
+on the same refusal. `collectMigrationChanges` reports what it left in place, and the row's note —
+copied into the commit message the provider prefills the pull request with — says the old module's
+vendored files are still under `vendor/`, that the provider API cannot delete files, and that
+`go mod vendor` removes them. It goes last, but takes its room from the note before it rather than
+being cut (`withStandingNote`), because a compiler error
 can fill the 300 characters on its own. A repository whose CI checks that the vendor tree is in
 sync fails on the branch until that is run, which is the signal it should get.
 
@@ -1178,12 +1172,11 @@ so under **Not applied** (`heldUpgradesSection`). Modules are untouched by all o
 - **A major is `allow_major_updates`' question** (`support.SameMajor`, asked only when the key is off),
   as it is for every other updater: the walk then passes over a tag on a newer major, holds it with
   `heldMajor`, and the pin still moves within its own major. A tag written with more or fewer parts
-  than the pin is an ordinary candidate. A hold on the pin's "version line" -- the same number of parts
-  and the same major, whatever the key said -- shipped once and was taken out again: an image that
-  starts appending a build number to the upstream version it follows publishes every later release
-  with one part more, so the hold cut such a pin off from all of them, and pull requests that had
-  carried those pins for months silently stopped. Whether a tag's image was ever pushed is the
-  registry check's question below, not the tag's shape.
+  than the pin is an ordinary candidate. Do not hold a pin to its "version line" (the same number of
+  parts and the same major): an image that starts appending a build number to the upstream version
+  it follows publishes every later release with one part more, and such a hold cuts the pin off from
+  all of them. Whether a tag's image was ever pushed is the registry check's question below, not the
+  tag's shape.
 - **The tag is in every registry the file pulls from, when the operator names them**
   (`image_registries`, `entities.ImageRegistryRule`). A rule covers files by repository (the
   `exclude_repos` matcher) and path (a `**`-aware glob, `matchPathGlob`); every rule covering a file
