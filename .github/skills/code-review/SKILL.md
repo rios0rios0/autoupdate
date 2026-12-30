@@ -79,11 +79,14 @@ cmd/autoupdate/                main.go (Cobra) + dig.go (DI container)
 internal/
   container.go                 registers layers bottom-up: repos → entities → commands → controllers
   domain/commands/             LocalCommand, RunCommand, SelfUpdateCommand, VersionCommand
-  domain/repositories/         ports: UpdaterRepository, LocalUpdater, ProviderRepository,
-                               SelfUpdateRepository
+  domain/repositories/         ports: UpdaterRepository, LocalUpdater, PathScoper,
+                               BuildLimiter, ProviderRepository, CredentialResolver,
+                               GitCredentialResolver, OriginRepository, APITokenProvider,
+                               ImageRegistryRepository, ImageManifestRepository,
+                               ChartIndexRepository, SelfUpdateRepository
   infrastructure/repositories/ one package per ecosystem (terraform, golang, python,
                                javascript, dart, ruby, java, csharp, dockerfile, pipeline)
-                               plus cmdrunner, gitlocal, selfupdate
+                               plus cmdrunner, gitlocal, ociregistry, helmchart, selfupdate
   support/                     filesystem helpers, remote file checker, changelog writer
 ```
 
