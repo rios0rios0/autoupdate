@@ -40,4 +40,7 @@ type LocalUpdateResult struct {
 	CommitMessage string
 	PRTitle       string
 	PRDescription string
+	// Failure is what the updater could not do although it changed something else:
+	// the changes still get their pull request, and the run counts the failure.
+	Failure error
 }

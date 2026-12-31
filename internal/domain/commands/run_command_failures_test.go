@@ -103,6 +103,34 @@ func TestRunCommandFailureSummary(t *testing.T) {
 		assert.Equal(t, `  failed to discover repos in "test-org": network error`, errorMessages[len(errorMessages)-1])
 	})
 
+	t.Run("should open the pull request and still fail when an updater applied only a part", func(t *testing.T) {
+		// given
+		logs := captureLogs(t)
+		t.Setenv("HOME", t.TempDir())
+		updater := doubles.NewSpyLocalUpdaterRepositoryBuilder().
+			WithUpdaterName("javascript").
+			WithDetectResult(true).
+			WithApplyUpdateFn(func(repoDir string, _ entities.UpdateOptions) (*repositories.LocalUpdateResult, error) {
+				return &repositories.LocalUpdateResult{
+					CommitMessage: "chore(deps): updated JavaScript dependencies",
+					Failure:       errors.New("the package manager failed"),
+				}, upgradeFile(repoDir)
+			}).
+			BuildSpy()
+		cmd, spy := newLocalRunCommand(newBareRemoteWithBranches(t), updater)
+
+		// when
+		err := cmd.Execute(context.Background(), localRunSettings(), commands.RunOptions{})
+
+		// then
+		require.ErrorIs(t, err, commands.ErrRunFailed)
+		assert.Len(t, spy.PRInputs, 1)
+		errorMessages := messagesAt(logs, logger.ErrorLevel)
+		require.NotEmpty(t, errorMessages)
+		assert.Equal(t, "  org/repo: [javascript] applied only part of the updates: the package manager failed",
+			errorMessages[len(errorMessages)-1])
+	})
+
 	t.Run("should say why the pull request was not opened when the clone cannot be restored", func(t *testing.T) {
 		// given -- an updater that breaks the clone's index and fails, so restoring the clone fails too
 		logs := captureLogs(t)

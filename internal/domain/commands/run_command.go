@@ -684,6 +684,7 @@ func runUpdatersOnBranch(
 			continue
 		}
 
+		failures = append(failures, partialFailures(name, repo, result)...)
 		applied = append(applied, appliedUpdaterResult{name: name, result: result})
 		logger.Infof("[%s] %s/%s: staged changes for aggregate PR",
 			name, repo.Organization, repo.Name)
@@ -713,6 +714,16 @@ func runUpdatersOnBranch(
 	}
 
 	return applied, failures
+}
+
+// partialFailures returns what an updater could not do although it changed something.
+func partialFailures(name string, repo entities.Repository, result *repositories.LocalUpdateResult) []error {
+	if result.Failure == nil {
+		return nil
+	}
+	logger.Errorf("[%s] Applied only part of the updates to %s/%s: %v",
+		name, repo.Organization, repo.Name, result.Failure)
+	return []error{fmt.Errorf("[%s] applied only part of the updates: %w", name, result.Failure)}
 }
 
 // commitPushAndOpenPR flattens the snapshot chain back into the worktree,

@@ -241,7 +241,10 @@ repository (`internal/domain/commands/local_ecosystems.go`):
   (each dedicated upgrade's `LocalUpgradeOptions.BranchName`); the others then run through the
   batch helper `runUpdatersOnBranch`, and `FlattenOnto` folds their snapshots into a second commit,
   pushed through `LocalGitContext.StageCommitAndPush` and therefore signed with the operator's git
-  configuration. The aggregate title and description builders name every contributor.
+  configuration. The aggregate title and description builders name every contributor. A dedicated
+  upgrade that returns an error ends the run; one that sets `localPRInfo.Failure`, as the JavaScript
+  one does when its package manager failed, does not: the others still run, the pull request is
+  opened for what changed, and the run returns the failure at its end.
 - **The operator's work.** The run stashes uncommitted work once, before the dedicated upgrade, so
   that upgrade's own `PrepareBranch` finds a clean tree and stays on the branch; the work is put
   back on the starting branch at the end, as `PrepareBranch` does when it stashed.
@@ -1486,7 +1489,7 @@ operator's own caches; `ScriptEnv("")` returns the process environment unchanged
 
 `autoupdate run` processes repositories within an org in parallel via `errgroup` (default 4), set by the `concurrency` config field or `--concurrency` flag; values `< 1` are clamped to 1 (sequential). `RunCommand` guards its shared accumulators with a `sync.Mutex` — keep new shared state goroutine-safe when editing the per-repo loop.
 
-A repository that fails never stops the others. Every step of the per-repository pipeline returns its failures as `[]error` (not a count), `processOrganization` prefixes each with the repository's `entities.RepoKey`, and `Execute` lists them after `Run complete` and returns `ErrRunFailed`, so the job exits non-zero once every repository has been processed. An organization that cannot be listed or a provider that cannot be created is a failure too, named after the organization or provider. A new failure path must append to those failures, not only log: one that only logs is counted nowhere and exits 0. Within that fan-out, the builds of an updater that implements `BuildLimiter` are limited by its own pool (see "Per-Repository Workspace" above), so `concurrency` bounds the repositories in flight, not how many Go or JVM builds run.
+A repository that fails never stops the others. Every step of the per-repository pipeline returns its failures as `[]error` (not a count), `processOrganization` prefixes each with the repository's `entities.RepoKey`, and `Execute` lists them after `Run complete` and returns `ErrRunFailed`, so the job exits non-zero once every repository has been processed. An organization that cannot be listed or a provider that cannot be created is a failure too, named after the organization or provider. A new failure path must append to those failures, not only log: one that only logs is counted nowhere and exits 0. An updater that failed but changed something else sets `LocalUpdateResult.Failure`, so the changes get their pull request and the run still counts the failure; the `javascript` updater reads it from the script's `had some errors (continuing anyway)` warnings (`javascript/failed_upgrade.go`), so end a warning that way only when nothing after it makes up for the failure. Within that fan-out, the builds of an updater that implements `BuildLimiter` are limited by its own pool (see "Per-Repository Workspace" above), so `concurrency` bounds the repositories in flight, not how many Go or JVM builds run.
 
 ### Splitting a Run Across Jobs (`--shard`)
 

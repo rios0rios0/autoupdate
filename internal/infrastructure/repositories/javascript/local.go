@@ -43,6 +43,9 @@ type LocalResult struct {
 	Output             string
 	// LeftOut names the dependencies the run did not raise, each with the reason.
 	LeftOut []string
+	// Failure is set when the package manager failed. The caller still handles what else
+	// changed, and fails the run at its end.
+	Failure error
 }
 
 // RunLocalUpgrade runs the JavaScript dependency upgrade directly in a local
@@ -185,6 +188,7 @@ func executeLocalUpgrade(
 
 	nodeVersionUpdated := strings.Contains(outputStr, "NODE_VERSION_UPDATED=true")
 	leftOut := leftOutDependencies(outputStr)
+	failure := upgradeFailure(outputStr)
 
 	// Skip when the only change is a cosmetic lockfile version sync.
 	if hasOnlyLockfileVersionChanges(ctx, repoDir) {
@@ -197,6 +201,7 @@ func executeLocalUpgrade(
 			LatestVersion:  vCtx.LatestVersion,
 			BranchName:     vCtx.BranchName,
 			PackageManager: pkgMgr,
+			Failure:        failure,
 		}, nil
 	}
 
@@ -234,6 +239,7 @@ func executeLocalUpgrade(
 		PackageManager:     pkgMgr,
 		Output:             outputStr,
 		LeftOut:            leftOut,
+		Failure:            failure,
 	}, nil
 }
 

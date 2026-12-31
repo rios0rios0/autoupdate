@@ -181,6 +181,18 @@ func RunLanguageUpgradeScript(
 	return runLanguageUpgradeScript(ctx, repoDir, vCtx, pkgMgr, opts)
 }
 
+// ExecuteLocalUpgrade is exported for testing the local upgrade without the network the
+// latest Node.js version is read from.
+func ExecuteLocalUpgrade(
+	ctx context.Context,
+	repoDir string,
+	vCtx *versionContext,
+	pkgMgr string,
+	opts LocalUpgradeOptions,
+) (*LocalResult, error) {
+	return executeLocalUpgrade(ctx, repoDir, vCtx, pkgMgr, opts)
+}
+
 // ChangelogEntries is exported for testing.
 func ChangelogEntries(vCtx *versionContext) []string {
 	return changelogEntries(vCtx)

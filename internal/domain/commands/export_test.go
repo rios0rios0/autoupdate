@@ -142,6 +142,9 @@ func NewLocalTokensForTest(gitToken, apiToken string) LocalTokens {
 	return localTokens{Git: gitToken, api: func(context.Context) (string, error) { return apiToken, nil }}
 }
 
+// RunDedicatedUpgrade exports runDedicatedUpgrade for testing.
+var RunDedicatedUpgrade = (*LocalCommand).runDedicatedUpgrade //nolint:gochecknoglobals // test export
+
 // UpgradeEveryEcosystemForTest runs upgradeEveryEcosystem with the given dedicated upgrade
 // standing in for the primary language's, which no test can run without the network.
 func UpgradeEveryEcosystemForTest(

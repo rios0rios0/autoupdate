@@ -313,7 +313,152 @@ func TestLocalCommandUpgradesEveryEcosystem(t *testing.T) {
 	})
 }
 
+// The tests below guard one property of a dedicated upgrade that could not do its whole work:
+// it costs nobody else's changes, and the run still fails.
+func TestLocalCommandFailedDedicatedUpgrade(t *testing.T) {
+	t.Parallel()
+
+	errPackageManager := errors.New("the package manager failed")
+
+	t.Run("should open the pull request of the others and fail when it changed nothing", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- a JavaScript repository with Terraform beside it
+		run := newDedicatedRun(t, failedJSUpgrade(errPackageManager, ""))
+		terraform := writingUpdater("terraform", "stacks/network/main.tf", "module \"vpc\" { version = \"2\" }\n")
+
+		// when
+		err := run.withOthers(t, terraform)
+
+		// then
+		require.ErrorIs(t, err, errPackageManager)
+		require.Len(t, run.api.PRInputs, 1)
+		assert.Equal(t, "chore(deps): upgraded the terraform dependencies", run.api.PRInputs[0].Title)
+		assert.Equal(
+			t,
+			[]string{"chore(deps): upgraded the terraform dependencies"},
+			commitSubjects(t, run.remoteDir, todaysBranch()),
+		)
+	})
+
+	t.Run("should keep what it changed beside the others and fail", func(t *testing.T) {
+		t.Parallel()
+
+		// given -- the Node.js version moved although the package manager failed
+		run := newDedicatedRun(t, failedJSUpgrade(errPackageManager, "24.0.0\n"))
+		terraform := writingUpdater("terraform", "stacks/network/main.tf", "module \"vpc\" { version = \"2\" }\n")
+
+		// when
+		err := run.withOthers(t, terraform)
+
+		// then
+		require.ErrorIs(t, err, errPackageManager)
+		require.Len(t, run.api.PRInputs, 1)
+		assert.Equal(t, "chore(deps): updated dependencies (javascript, terraform)", run.api.PRInputs[0].Title)
+		assert.Equal(t, "24.0.0\n", fileAt(t, run.remoteDir, todaysBranch(), ".nvmrc"))
+	})
+
+	t.Run("should fail without a pull request when nobody changed anything", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		run := newDedicatedRun(t, failedJSUpgrade(errPackageManager, ""))
+
+		// when
+		err := run.withOthers(t, failingUpdater("dockerfile", "Dockerfile", "FROM example-image:broken\n"))
+
+		// then
+		require.ErrorIs(t, err, errPackageManager)
+		assert.Empty(t, run.api.PRInputs)
+		assert.False(t, hasBranch(t, run.remoteDir, todaysBranch()))
+	})
+
+	t.Run("should fail without a pull request when it is the whole run and changed nothing", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		run := newDedicatedRun(t, failedJSUpgrade(errPackageManager, ""))
+
+		// when
+		err := run.alone(t)
+
+		// then
+		require.ErrorIs(t, err, errPackageManager)
+		assert.Empty(t, run.api.PRInputs)
+	})
+
+	t.Run("should open its pull request and fail when it is the whole run and changed something", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		run := newDedicatedRun(t, failedJSUpgrade(errPackageManager, "24.0.0\n"))
+
+		// when
+		err := run.alone(t)
+
+		// then
+		require.ErrorIs(t, err, errPackageManager)
+		require.Len(t, run.api.PRInputs, 1)
+		assert.Equal(t, "refs/heads/"+dedicatedJSBranch, run.api.PRInputs[0].SourceBranch)
+	})
+}
+
 // --- fixtures ---
+
+// dedicatedJSBranch is the branch failedJSUpgrade makes when the run names none.
+const dedicatedJSBranch = "chore/upgrade-js-deps"
+
+// dedicatedRun is a local run of a JavaScript checkout with Terraform beside it, whose
+// dedicated upgrade is handler.
+type dedicatedRun struct {
+	handler   commands.LocalUpgradeHandler
+	repoDir   string
+	remoteDir string
+	api       *repositorydoubles.SpyProviderRepository
+}
+
+func newDedicatedRun(t *testing.T, handler commands.LocalUpgradeHandler) dedicatedRun {
+	t.Helper()
+
+	repoDir, remoteDir := newEcosystemCheckout(t, map[string]string{
+		"package.json":           `{"name":"app","packageManager":"yarn@4.18.0"}`,
+		"stacks/network/main.tf": "module \"vpc\" {}\n",
+	})
+	return dedicatedRun{handler: handler, repoDir: repoDir, remoteDir: remoteDir, api: newPullRequestSpy()}
+}
+
+// withOthers runs the dedicated upgrade and the given updater on one branch.
+func (r dedicatedRun) withOthers(t *testing.T, other domainRepos.UpdaterRepository) error {
+	t.Helper()
+
+	cmd, remote, repo := r.command(t)
+	return commands.UpgradeEveryEcosystemForTest(
+		t.Context(), cmd, r.repoDir, remote, commands.NewLocalTokensForTest("", "fixture-api-token-placeholder"),
+		repo, commands.LocalOptions{RepoDir: r.repoDir}, "javascript", r.handler,
+		[]commands.ApplicableUpdater{commands.NewApplicableUpdaterForTest(other, entities.UpdateOptions{})},
+	)
+}
+
+// alone runs the dedicated upgrade as the only one that applies to the checkout.
+func (r dedicatedRun) alone(t *testing.T) error {
+	t.Helper()
+
+	cmd, remote, repo := r.command(t)
+	return commands.RunDedicatedUpgrade(
+		cmd, t.Context(), r.repoDir, remote, commands.NewLocalTokensForTest("", "fixture-api-token-placeholder"),
+		repo, commands.LocalOptions{RepoDir: r.repoDir}, r.handler,
+	)
+}
+
+func (r dedicatedRun) command(t *testing.T) (*commands.LocalCommand, *commands.RemoteInfo, entities.Repository) {
+	t.Helper()
+
+	remote, err := commands.ParseRemoteURL(ecosystemOrigin)
+	require.NoError(t, err)
+	repo := ecosystemRepository()
+	repo.DefaultBranch = "main"
+	return newEcosystemCommand(infraRepos.NewUpdaterRegistry(), r.api), remote, repo
+}
 
 // ecosystemRepository is the repository ecosystemOrigin names.
 func ecosystemRepository() entities.Repository {
@@ -429,6 +574,47 @@ func fakeGoUpgrade(
 		ProjectType:   langEntities.LanguageGo,
 		HasChanges:    pushed,
 	}, nil
+}
+
+// failedJSUpgrade stands in for the dedicated JavaScript upgrade of a checkout whose package
+// manager failed: it makes its branch the way the real one does, and commits and pushes only
+// the Node.js version, when one is given.
+func failedJSUpgrade(failure error, nodeVersion string) commands.LocalUpgradeHandler {
+	return func(
+		_ context.Context,
+		repoDir, _ string,
+		tokens commands.LocalTokens,
+		_ entities.Repository,
+		opts commands.LocalOptions,
+		registry *infraRepos.ProviderRegistry,
+	) (*commands.LocalPRInfoForTest, error) {
+		branch := commands.BranchNameOf(opts)
+		if branch == "" {
+			branch = dedicatedJSBranch
+		}
+		gitCtx, restore, err := gitlocal.PrepareBranch(repoDir, branch, registry)
+		if err != nil {
+			return nil, err
+		}
+		defer restore()
+
+		if nodeVersion != "" {
+			if writeErr := writeRepoFile(repoDir, ".nvmrc", nodeVersion); writeErr != nil {
+				return nil, writeErr
+			}
+		}
+		pushed, err := gitCtx.StageCommitAndPush(branch, "chore(deps): updated Node.js", tokens.Git)
+		if err != nil {
+			return nil, err
+		}
+
+		return &commands.LocalPRInfoForTest{
+			BranchName:  branch,
+			ProjectType: langEntities.LanguageNode,
+			HasChanges:  pushed,
+			Failure:     failure,
+		}, nil
+	}
 }
 
 // --- helpers ---

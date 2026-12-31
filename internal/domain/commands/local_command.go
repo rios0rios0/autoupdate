@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,9 @@ type localPRInfo struct {
 	// LeftOut names the JavaScript dependencies the upgrade did not raise, each
 	// with the reason. Empty for every other language.
 	LeftOut []string
+	// Failure is set when the JavaScript package manager failed. The run opens the pull
+	// request for whatever changed and then returns it. Nil for every other language.
+	Failure error
 }
 
 // LocalCommand handles the standalone local mode: upgrades dependencies in
@@ -239,11 +243,19 @@ func (it *LocalCommand) runDedicatedUpgrade(
 	}
 
 	if !prInfo.HasChanges {
-		logger.Info("No dependency changes detected, nothing to do.")
-		return nil
+		return nothingChanged(prInfo.Failure)
 	}
 
-	return it.openLocalPullRequest(ctx, remote.ProviderType, tokens, repo, prInfo)
+	return errors.Join(prInfo.Failure, it.openLocalPullRequest(ctx, remote.ProviderType, tokens, repo, prInfo))
+}
+
+// nothingChanged ends a run that has no pull request to open: with the failure of the
+// dedicated upgrade when it had one, because then the checkout is not up to date.
+func nothingChanged(failure error) error {
+	if failure == nil {
+		logger.Info("No dependency changes detected, nothing to do.")
+	}
+	return failure
 }
 
 // authenticateLocalRun reads what a push to origin dials and decides the run's tokens.
@@ -545,6 +557,7 @@ func runJSLocalUpgrade(
 		ProjectType:    langEntities.LanguageNode,
 		HasChanges:     result.HasChanges,
 		LeftOut:        result.LeftOut,
+		Failure:        result.Failure,
 	}, nil
 }
 
