@@ -94,6 +94,34 @@ func TestApplyUpdatesOnAnyRegistry(t *testing.T) {
 		assert.Equal(t, []string{"quay.io/example/app:1.2.4"}, images.DigestLookups)
 	})
 
+	t.Run("should move to a newer build of the same version and name both tags in full", func(t *testing.T) {
+		// given
+		defer refuseDockerHub(t)()
+		images := &repositorydoubles.StubImageRegistryRepository{
+			Tags: map[string][]string{"ghcr.io/cloudnative-pg/postgresql": {
+				"18.7-202612210809-standard-trixie", "18.7-202612280809-standard-trixie",
+				"18.7-202612290809-minimal-trixie", "18.7-standard-trixie",
+			}},
+			Digests: map[string]string{
+				"ghcr.io/cloudnative-pg/postgresql:18.7-202612280809-standard-trixie": newDigest,
+			},
+		}
+
+		// when
+		result, after, err := applyDockerfile(t, images, entities.UpdateOptions{},
+			"FROM ghcr.io/cloudnative-pg/postgresql:18.7-202612210809-standard-trixie@"+oldDigest+"\n")
+
+		// then
+		require.NoError(t, err)
+		assert.Equal(t,
+			"FROM ghcr.io/cloudnative-pg/postgresql:18.7-202612280809-standard-trixie@"+newDigest+"\n", after)
+		assert.Equal(t, "chore/upgrade-postgresql-18.7-202612280809-standard-trixie", result.BranchName)
+		assert.Equal(t, "chore(deps): upgraded `ghcr.io/cloudnative-pg/postgresql` from "+
+			"`18.7-202612210809-standard-trixie` to `18.7-202612280809-standard-trixie`", result.CommitMessage)
+		assert.Contains(t, result.PRDescription,
+			"| 18.7-202612210809-standard-trixie | 18.7-202612280809-standard-trixie |")
+	})
+
 	t.Run("should leave a digest-pinned image whose new digest cannot be resolved", func(t *testing.T) {
 		// given
 		defer refuseDockerHub(t)()

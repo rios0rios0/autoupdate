@@ -1,8 +1,9 @@
 // Package imagetag holds the rule that decides which tag a container image pin may move to:
 // a tag written with the same suffix and to the same number of version parts, newer than the
-// pin, and on the same major unless majors are allowed. The Dockerfile updater and the image
-// pins of Terraform and Terragrunt files share it, so one image is never upgraded by two
-// different rules.
+// pin, and on the same major unless majors are allowed. A build date in the suffix is not part
+// of that comparison: it orders the builds of one version, so a newer build of the pinned
+// version is newer than the pin. The Dockerfile updater and the image pins of Terraform and
+// Terragrunt files share the rule, so one image is never upgraded by two different rules.
 package imagetag
 
 import (
@@ -46,15 +47,15 @@ func ParseTag(tag string) (string, string, int, bool) {
 	return version, suffix, precision, true
 }
 
-// FindBestUpgrade picks the newest tag that is a valid replacement for current.
+// FindBestUpgrade picks the newest tag that is a valid replacement for current: the highest
+// version, and among the builds of that version the one with the latest build date.
 //
 // allowMajorUpdates is threaded through rather than assumed. The Dockerfile updater used to
 // refuse every major unconditionally, which made it the strictest of the ten and the only one
 // whose answer no configuration could change: a Dockerfile on `node:20` stayed on 20 for
 // ever, including past its end of life.
 func FindBestUpgrade(current Shape, availableTags []string, allowMajorUpdates bool) string {
-	var bestVersion string
-	var bestTag string
+	var bestVersion, bestDate, bestTag string
 	curNorm := NormalizeToSemver(current.Version)
 
 	for _, tag := range availableTags {
@@ -63,10 +64,10 @@ func FindBestUpgrade(current Shape, availableTags []string, allowMajorUpdates bo
 			continue
 		}
 
-		newNorm := NormalizeToSemver(version)
-		if bestVersion == "" || semver.Compare(newNorm, NormalizeToSemver(bestVersion)) > 0 {
-			bestVersion = version
-			bestTag = tag
+		date := buildDateOf(tag)
+		if bestVersion == "" ||
+			isNewerBuild(NormalizeToSemver(version), date, NormalizeToSemver(bestVersion), bestDate) {
+			bestVersion, bestDate, bestTag = version, date, tag
 		}
 	}
 
@@ -78,7 +79,9 @@ func FindBestUpgrade(current Shape, availableTags []string, allowMajorUpdates bo
 //
 // The suffix and precision must always match: `python:3.13-slim` may only become another
 // `-slim` tag written to the same number of parts, because those encode what the pin chose
-// rather than how far behind it is.
+// rather than how far behind it is. The build date a suffix may hold is the exception
+// (SplitBuildDate): it says when the image was built, so it only has to be there in both tags
+// or in neither, and at the same version the tag must be the later build.
 //
 // The version *distance* rules are what allowMajorUpdates governs. With majors refused the
 // tag must stay on the same major, and a patch-pinned reference (three parts) must also stay
@@ -89,7 +92,13 @@ func CompatibleUpgradeVersion(
 	tag string, current Shape, curNorm string, allowMajorUpdates bool,
 ) (string, bool) {
 	version, tagSuffix, tagPrecision, ok := ParseTag(tag)
-	if !ok || tagSuffix != current.Suffix || tagPrecision != current.Precision {
+	if !ok || tagPrecision != current.Precision {
+		return "", false
+	}
+
+	variant, date := SplitBuildDate(tagSuffix)
+	curVariant, curDate := SplitBuildDate(current.Suffix)
+	if variant != curVariant {
 		return "", false
 	}
 
@@ -98,7 +107,7 @@ func CompatibleUpgradeVersion(
 		return "", false
 	}
 
-	if semver.Compare(newNorm, curNorm) <= 0 {
+	if !isNewerBuild(newNorm, date, curNorm, curDate) {
 		return "", false
 	}
 
@@ -120,6 +129,22 @@ func CompatibleUpgradeVersion(
 	}
 
 	return version, true
+}
+
+// isNewerBuild reports whether an image is newer than another: a higher version, or the same
+// version built later. Versions are normalized, and dates are "" for tags without one.
+func isNewerBuild(version, date, otherVersion, otherDate string) bool {
+	if order := semver.Compare(version, otherVersion); order != 0 {
+		return order > 0
+	}
+	return date > otherDate
+}
+
+// buildDateOf returns the build date a tag holds, or "" when it holds none.
+func buildDateOf(tag string) string {
+	_, suffix, _, _ := ParseTag(tag)
+	_, date := SplitBuildDate(suffix)
+	return date
 }
 
 // NormalizeToSemver ensures a version string is valid semver by prepending "v"

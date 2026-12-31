@@ -1,6 +1,7 @@
 package imagetag_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -171,4 +172,204 @@ func TestPinnedSameMajor(t *testing.T) {
 		assert.True(t, same)
 		assert.False(t, other)
 	})
+}
+
+func TestSplitBuildDate(t *testing.T) {
+	t.Parallel()
+
+	t.Run("should read the build date apart from the rest of the suffix", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		suffixes := []string{"-202612210809-standard-trixie", "beta1-202612210809-standard-trixie", "-202612210809"}
+
+		for _, suffix := range suffixes {
+			// when
+			variant, date := imagetag.SplitBuildDate(suffix)
+
+			// then
+			assert.Equal(t, "202612210809", date, suffix)
+			assert.NotContains(t, variant, "202612210809")
+		}
+	})
+
+	t.Run("should keep where the date is written as part of the variant", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		dated, sameVariant := "-202612210809-standard", "-202612280809-standard"
+		others := []string{"-standard", "-standard-202612210809", "-202612210809-minimal"}
+
+		// when
+		variant, _ := imagetag.SplitBuildDate(dated)
+		same, _ := imagetag.SplitBuildDate(sameVariant)
+
+		// then
+		assert.Equal(t, variant, same)
+		for _, suffix := range others {
+			other, _ := imagetag.SplitBuildDate(suffix)
+			assert.NotEqual(t, variant, other, suffix)
+		}
+	})
+
+	t.Run("should not read a number that is not a date as one", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		suffixes := []string{
+			"",
+			"-alpine",
+			"-202613210809-standard", // month 13
+			"-202602300809-standard", // 30 February
+			"-202612212409-standard", // hour 24
+			"-202612210860-standard", // minute 60
+			"-100012210809-standard", // year 1000
+			"-20261221-standard",     // no time of day
+			"-20261221080910",        // seconds
+			"-1766304540-standard",   // Unix time
+			"-build202612210809",     // part of a word
+			"_202612210809",          // not set apart by a dash
+		}
+
+		for _, suffix := range suffixes {
+			// when
+			variant, date := imagetag.SplitBuildDate(suffix)
+
+			// then
+			assert.Empty(t, date, suffix)
+			assert.Equal(t, suffix, variant)
+		}
+	})
+}
+
+func TestBestUpgradeForDatedTags(t *testing.T) {
+	t.Parallel()
+
+	testCases := []struct {
+		name        string
+		current     string
+		tags        []string
+		allowMajors bool
+		want        string
+	}{
+		{
+			name:    "should take the newest build of the newest version",
+			current: "18.6-202611090812-standard-trixie",
+			tags: []string{
+				"18.8-202612210809-standard-trixie",
+				"18.8-202612280809-standard-trixie",
+				"18.8-202612240809-standard-trixie",
+				"18.7-202612290809-standard-trixie",
+			},
+			allowMajors: true,
+			want:        "18.8-202612280809-standard-trixie",
+		},
+		{
+			name:        "should prefer a newer version whose build is older than the pin's",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.7-202612280809-standard-trixie", "18.8-202612010809-standard-trixie"},
+			allowMajors: true,
+			want:        "18.8-202612010809-standard-trixie",
+		},
+		{
+			name:        "should move to a newer build of the same version",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.7-202612210809-standard-trixie", "18.7-202612280809-standard-trixie"},
+			allowMajors: true,
+			want:        "18.7-202612280809-standard-trixie",
+		},
+		{
+			name:        "should not move to an older build of the same version",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.7-202612210809-standard-trixie", "18.7-202612140810-standard-trixie"},
+			allowMajors: true,
+			want:        "",
+		},
+		{
+			name:        "should not move to a lower version however new its build",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.6-202612280809-standard-trixie", "17.9-202612280809-standard-trixie"},
+			allowMajors: true,
+			want:        "",
+		},
+		{
+			name:    "should keep the flavour, the distribution and the precision",
+			current: "18.7-202612210809-standard-trixie",
+			tags: []string{
+				"18.8-202612280809-minimal-trixie",
+				"18.8-202612280809-standard-bookworm",
+				"18.8.1-202612280809-standard-trixie",
+				"19-202612280809-standard-trixie",
+				"19beta1-202612280809-standard-trixie",
+			},
+			allowMajors: true,
+			want:        "",
+		},
+		{
+			name:        "should not move a dated pin to a tag without a date",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.8-standard-trixie", "19.0-standard-trixie", "18.8-202613210809-standard-trixie"},
+			allowMajors: true,
+			want:        "",
+		},
+		{
+			name:        "should not move a pin without a date to a dated tag",
+			current:     "18.7-standard-trixie",
+			tags:        []string{"18.7-202612280809-standard-trixie", "18.8-202612280809-standard-trixie"},
+			allowMajors: true,
+			want:        "",
+		},
+		{
+			name:        "should cross a major between two builds when majors are allowed",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.8-202612280809-standard-trixie", "19.0-202612280809-standard-trixie"},
+			allowMajors: true,
+			want:        "19.0-202612280809-standard-trixie",
+		},
+		{
+			name:        "should stay on the major when majors are refused",
+			current:     "18.7-202612210809-standard-trixie",
+			tags:        []string{"18.8-202612280809-standard-trixie", "19.0-202612280809-standard-trixie"},
+			allowMajors: false,
+			want:        "18.8-202612280809-standard-trixie",
+		},
+		{
+			name:        "should take a rebuild of a patch-pinned tag when majors are refused",
+			current:     "v1.2.3-202612210809",
+			tags:        []string{"v1.2.3-202612280809", "v1.3.0-202612280809", "1.2.4-202612280809"},
+			allowMajors: false,
+			want:        "v1.2.3-202612280809",
+		},
+		{
+			name:    "should compare a number that is not a date as part of the suffix",
+			current: "18.7-202613210809-standard",
+			tags: []string{
+				"18.8-202613280809-standard",
+				"18.7-202613280809-standard",
+				"18.9-202613210809-standard",
+			},
+			allowMajors: true,
+			want:        "18.9-202613210809-standard",
+		},
+	}
+
+	for _, testCase := range testCases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			// given
+			current, ok := imagetag.ParsePinned(testCase.current)
+			require.True(t, ok)
+			reversed := slices.Clone(testCase.tags)
+			slices.Reverse(reversed)
+
+			// when
+			best := imagetag.BestUpgradeFor(current, testCase.tags, testCase.allowMajors)
+			bestReversed := imagetag.BestUpgradeFor(current, reversed, testCase.allowMajors)
+
+			// then -- whatever order the registry lists its tags in
+			assert.Equal(t, testCase.want, best)
+			assert.Equal(t, testCase.want, bestReversed)
+		})
+	}
 }

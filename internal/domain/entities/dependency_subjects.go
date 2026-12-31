@@ -1,6 +1,10 @@
 package entities
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/rios0rios0/autoupdate/internal/support/imagetag"
+)
 
 // DependencySubject names what a changelog statement about upgraded dependencies
 // is about, in the singular: "Go module", "Docker base image", or, for a version
@@ -179,7 +183,8 @@ func normalizePythonName(name string) string {
 // tag: "-alpine" for "1.22-alpine", "" for "1.22". A tag that does not start
 // with a version is its own variant. A digest written after the tag
 // ("1.22@sha256:...", a refreshed digest) is not part of the variant, so two
-// refreshes of one tag are the same dependency.
+// refreshes of one tag are the same dependency. Nor is a build date
+// ("18.7-202612210809-standard-trixie"), so two builds of one image are too.
 func tagVariant(tag string) string {
 	tag, _, _ = strings.Cut(tag, "@")
 	index := 0
@@ -202,12 +207,13 @@ func tagVariant(tag string) string {
 }
 
 // variantAfter returns the part of tag after the version spanning start..end,
-// or the whole tag when no version was found.
+// its build date left out, or the whole tag when no version was found.
 func variantAfter(tag string, start, end int) string {
 	if end == start {
 		return tag
 	}
-	return tag[end:]
+	variant, _ := imagetag.SplitBuildDate(tag[end:])
+	return variant
 }
 
 // isASCIIDigit reports whether b is a decimal digit.

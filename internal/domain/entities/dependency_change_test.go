@@ -334,6 +334,22 @@ func TestDependencyChangeKey(t *testing.T) {
 		assert.Equal(t, alpine.Key(), laterAlpine.Key())
 	})
 
+	t.Run("should key two builds of an image by the variant they share", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		image := func(tag string) entities.DependencyChange {
+			return entities.DependencyChange{Subject: entities.SubjectContainerImage, Name: "postgresql", To: tag}
+		}
+		pending := image("18.7-202612210809-standard-trixie")
+		rebuilt := image("18.7-202612280809-standard-trixie")
+		minimal := image("18.7-202612280809-minimal-trixie")
+
+		// when / then
+		assert.Equal(t, pending.Key(), rebuilt.Key())
+		assert.NotEqual(t, rebuilt.Key(), minimal.Key())
+	})
+
 	t.Run("should key a refreshed digest by its tag's variant", func(t *testing.T) {
 		t.Parallel()
 

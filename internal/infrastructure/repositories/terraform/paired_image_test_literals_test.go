@@ -76,6 +76,43 @@ func TestApplyUpdatesMovesPairedImageTestLiterals(t *testing.T) {
 			`var.app_image == "ghcr.io/example/app:1.3.0@`+newDigest+`"`)
 	})
 
+	t.Run("should move the literal of a pin that takes a newer build of its version", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		files := map[string]string{
+			"modules/db/variables.tf": `variable "postgresql_image" {
+  default = "ghcr.io/cloudnative-pg/postgresql:18.7-202612210809-standard-trixie@` + oldDigest + `"
+}
+`,
+			"modules/db/tests/defaults.tftest.hcl": `run "defaults" {
+  assert {
+    condition     = var.postgresql_image == "ghcr.io/cloudnative-pg/postgresql:18.7-202612210809-standard-trixie@` +
+				oldDigest + `"
+    error_message = "wrong image"
+  }
+}
+`,
+		}
+		images := &repositorydoubles.StubImageRegistryRepository{
+			Tags: map[string][]string{"ghcr.io/cloudnative-pg/postgresql": {
+				"18.7-202612210809-standard-trixie", "18.7-202612280809-standard-trixie",
+			}},
+			Digests: map[string]string{
+				"ghcr.io/cloudnative-pg/postgresql:18.7-202612280809-standard-trixie": newDigest,
+			},
+		}
+
+		// when
+		repoDir := applyImageUpdates(t, files, images, entities.UpdateOptions{AllowMajorUpdates: true})
+
+		// then
+		moved := `"ghcr.io/cloudnative-pg/postgresql:18.7-202612280809-standard-trixie@` + newDigest + `"`
+		assert.Contains(t, readRepoFile(t, repoDir, "modules/db/variables.tf"), "default = "+moved)
+		assert.Contains(t, readRepoFile(t, repoDir, "modules/db/tests/defaults.tftest.hcl"),
+			"var.postgresql_image == "+moved)
+	})
+
 	t.Run("should keep the mirror prefix of a literal moved under it", func(t *testing.T) {
 		t.Parallel()
 

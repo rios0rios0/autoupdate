@@ -97,6 +97,28 @@ three-part `-alpine` tag, `v0.15.0` only to another `v` tag, and `bookworm-1.2.3
 `bookworm-` tag. A tag that is not a version (`latest`, `stable`) is left alone, unless a digest is
 pinned beside it, which is then refreshed (see below).
 
+### Build Dates in Tags
+
+Some images write the date of their build in the tag. CloudNativePG tags its PostgreSQL images
+`18.7-202612210809-standard-trixie`: the version, the minute of the build in UTC, then the flavour and
+the distribution. The date says when the image was built, not what the pin chose, so it does not have to
+match:
+
+- the highest version wins, and among the builds of that version the latest one: the pin above moves to
+  the latest `18.8-<date>-standard-trixie`, or, while there is no 18.8, to a later build of 18.7;
+- a pin never moves to an earlier build of its version, nor to a lower version, however recent its build;
+- the flavour, the distribution and the number of version parts still have to match, and new majors still
+  follow `allow_major_updates`;
+- a pin with a date moves only to tags with a date, and a pin without one (`18.7-standard-trixie`) only to
+  tags without one.
+
+An image rebuilt every week therefore gets a pull request for each rebuild as well as for each new
+version. In a Terraform or Terragrunt file, `autoupdate:hold` keeps such a pin where it is, and
+`autoupdate:hold-major` lets it take rebuilds of its major (see [Holding a Pin](#holding-a-pin)).
+
+Only twelve digits that name a real minute (`YYYYMMDDHHMM`), set apart by dashes, are read as a build
+date. Any other number in a suffix is part of what the pin chose and must match exactly.
+
 ## Digest-Pinned Base Images
 
 A `Dockerfile` may pin a base image by both tag and digest:
@@ -287,7 +309,8 @@ locals {
   asked, the pin stays where it is.
 - **The same rule as a Dockerfile.** A pin moves to the newest tag written with the same suffix, the same
   number of version parts and the same leading `v`: `1.25.4-alpine` only to another three-part `-alpine`
-  tag, `1.34` only to another two-part tag, `v0.15.0` only to another `v` tag. A new major follows
+  tag, `1.34` only to another two-part tag, `v0.15.0` only to another `v` tag. A build date in the suffix
+  does not have to match (see [Build Dates in Tags](#build-dates-in-tags)). A new major follows
   `allow_major_updates`, and with majors refused a three-part tag also stays on its minor. A tag the rule
   cannot read as a version -- `latest`, `pg16`, a four-part `24.3.2.1` -- is logged and left alone.
 - **A digest moves with its tag.** A pin carrying `@sha256:` is re-pinned to the digest the new tag

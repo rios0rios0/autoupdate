@@ -684,7 +684,7 @@ on 20 for ever. With majors allowed its two version-distance rules fall away tog
 crossing a major implies crossing a minor, so keeping the patch-pin minor rule would leave a
 three-part pin unable to move and the setting quietly inert for it. Suffix and precision
 still have to match, because those encode what the Dockerfile chose rather than how far
-behind it is.
+behind it is; a build date in the suffix is the exception (see "Digest-Pinned Base Images").
 
 How the script-emitting Go and Java updaters act on it:
 `java` passes it through as `-DallowMajorUpdates` on both versions-maven-plugin goals, and
@@ -1115,7 +1115,14 @@ first segment (a dot, a colon or `localhost`, as Docker reads it), `imagePlanner
 every other registry goes through the anonymous `ociregistry` client the updater is built with
 (`NewUpdaterRepositoryWithDeps`), so operator credentials are never sent to a host a Dockerfile names.
 Tags follow `imagetag.BestUpgradeFor`; `parseVersionTag` also reads a word prefix (`bookworm-1.2.3`),
-which a candidate must repeat. A tag that is not a version is scanned only when a `sha256:` digest is
+which a candidate must repeat. A build date in the suffix (`18.7-202612210809-standard-trixie`,
+`imagetag.SplitBuildDate`) is not compared as part of it: the rest of the suffix must match, both tags or
+neither must hold a date, and candidates are ordered by version, then by date, so a later build of the
+pinned version is an upgrade and an earlier one is not. Only twelve digits naming a real minute count. Do
+not add shorter forms without checking what they mean in a real image: in
+`1.17.3-erlang-27.1.2-debian-bookworm-20241016-slim` the eight digits name the base image the pin chose,
+not a build. `tagVariant` leaves the date out too, so the changelog reads two builds as one image and a
+second rebuild merges into the pending entry. A tag that is not a version is scanned only when a `sha256:` digest is
 pinned beside it, and then only refreshed. `fromPattern` accepts a host with a port and requires the tag
 to end the reference (a space, a `\r` or the end of the line), so `registry.example.com:5000/...` is never
 read as tag `5000`.
@@ -1243,9 +1250,9 @@ changelog. They never reach `sourceResolver` or the provider: the registry that 
   full reference.
 - **Resolve-or-skip** (`registryImagePlanner.plan`). The current tag must be in the registry's listing, or
   the literal is not a pin; a registry that cannot be asked leaves it. The choice is the Dockerfile rule
-  (`internal/support/imagetag`: same suffix, same precision, same leading `v`, `allow_major_updates`, and
-  with majors refused a three-part tag stays on its minor), so a four-part tag is not readable and is
-  skipped. Hold markers as for the bare-name pins, except that `autoupdate:hold-major` is the
+  (`internal/support/imagetag`: same suffix but for a build date, same precision, same leading `v`,
+  `allow_major_updates`, and with majors refused a three-part tag stays on its minor), so a four-part tag
+  is not readable and is skipped. Hold markers as for the bare-name pins, except that `autoupdate:hold-major` is the
   Dockerfile rule with majors refused, so a three-part tag stays on its minor (`heldMinor` names
   the newer minor it did not take).
 - **Digests**. A pin carrying `@sha256:` moves only with the new tag's digest
