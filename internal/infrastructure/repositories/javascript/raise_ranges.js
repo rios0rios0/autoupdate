@@ -1,18 +1,18 @@
 // Raises the ranges package.json declares with Yarn Berry ("berry"), Yarn Classic ("classic") or
 // pnpm ("pnpm"), and names what it left out as JS_DEPENDENCY_LEFT_OUT markers. One package none of
 // them can resolve ends the whole command, so the command runs again without it.
-const { spawnSync } = require("child_process");
-const fs = require("fs");
-const path = require("path");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const path = require("node:path");
 
 const manager = process.argv[2];
-const PLAIN_RANGE = /^(npm:)?\s*([\^~<>=]*\s*v?\d|[xX*]|$)/;
+const PLAIN_RANGE = /^(?:[\^~<>=]{0,2} ?v?\d|[xX*]|$)/;
 const PACKAGE_NAME = /^(@[\w.~-]+\/)?[\w.~][\w.~-]*$/;
 const UNRESOLVED = [
   // Yarn Berry: "@scope/name@^1.0.0 can't be resolved to a satisfying range"
-  /(@?[^@\s]+)@.* (?:can't be resolved to a satisfying range|has multiple possible upgrade strategies)/g,
+  /(@?[^@\s]+)@[^@\n]* (?:can't be resolved to a satisfying range|has multiple possible upgrade strategies)/g,
   // pnpm and Yarn Classic: "https://registry/@scope%2fname: Not Found"
-  /https?:\/\/\S*\/(@[^/\s]+%2f[^/\s:]+|[^/\s:]+): (?:not found|forbidden|unauthorized)/gi,
+  /\/(@[^/\s:]+%2f[^/\s:]+|[^/\s:]+): (?:not found|forbidden|unauthorized)/gi,
 ];
 
 function run(command, args) {
@@ -31,14 +31,20 @@ function manifests() {
 const projects = manifests();
 const names = new Set();
 const leftOut = new Map();
+const flags = new Map();
 for (const project of projects) {
   for (const section of ["dependencies", "devDependencies", "optionalDependencies"]) {
     for (const [name, range] of Object.entries(project[section] || {})) {
+      const version = range.replace(/^npm:/, "").trim();
       names.add(name);
+      // `yarn up` writes every range with the project's default prefix unless a flag says otherwise,
+      // and a flag counts for the whole command. A name takes the strictest range it has anywhere.
+      if (/^=?v?\d+\.\d+\.\d+/.test(version) && !/[\s|]/.test(version)) flags.set(name, "--exact");
+      else if (version.startsWith("~") && !flags.has(name)) flags.set(name, "--tilde");
       // `yarn up` looks the local name up in the registry whatever the range says, so an alias, a
       // path, a patch or a repository would end the command or be replaced by the package that
       // happens to have that name. The other two managers keep those forms by themselves.
-      const isVersion = PLAIN_RANGE.test(range) && !/[:/]/.test(range.replace(/^npm:/, ""));
+      const isVersion = PLAIN_RANGE.test(version) && !/[:/]/.test(version);
       if (manager === "berry" && !isVersion) {
         leftOut.set(name, "not declared as a plain version");
       } else if (manager === "berry" && projects.some((other) => other.name === name)) {
@@ -57,7 +63,14 @@ function upgrade() {
     return { ok: true, stdout: "Nothing is declared as a plain version\n", stderr: "" };
   }
   if (manager === "berry") {
-    return run("yarn", ["up", ...wanted]);
+    const raised = { ok: true, stdout: "", stderr: "" };
+    for (const flag of ["--exact", "--tilde", undefined]) {
+      const group = wanted.filter((name) => flags.get(name) === flag);
+      if (!raised.ok || group.length === 0) continue;
+      const { ok, stdout, stderr } = run("yarn", ["up", ...(flag ? [flag] : []), ...group]);
+      Object.assign(raised, { ok, stdout: raised.stdout + stdout, stderr: raised.stderr + stderr });
+    }
+    return raised;
   }
   return run("yarn", ["upgrade", "--latest", ...(leftOut.size > 0 ? wanted : [])]);
 }

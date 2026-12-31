@@ -621,7 +621,8 @@ Three of those deserve a note. **yarn** is decided at run time, because Berry re
 knows which is installed. With majors allowed, `javascript/raise_ranges.js` runs yarn and pnpm: it names to
 Berry's `up` only what is declared as a plain version, because `up '*'` looks an alias, a `workspace:`, a
 path or a patch up in the registry by its local name, and then fails for the whole project or replaces
-the entry; and it runs any of the three again without a package the registry does not resolve. What it leaves
+the entry; it makes one call for each kind of range, because `--exact` and `--tilde` count for a whole
+call and without them `up` loosens a pin to `^`; and it runs any of the three again without a package the registry does not resolve. What it leaves
 out is printed as `JS_DEPENDENCY_LEFT_OUT=` and reaches the log and the pull request
 (`javascript/left_out.go`). **npm** has no built-in range-raiser at all, so `npm-check-updates`
 is fetched with `npx --yes` and a failure degrades to the plain `npm update` -- an offline

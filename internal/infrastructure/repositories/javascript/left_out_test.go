@@ -55,6 +55,7 @@ func TestLeftOutDependencies(t *testing.T) {
 			"type": "module",
 			"dependencies": {
 				"react": "^18.0.0", "lodash": "4.17.0", "semver": ">=6 <8", "ms": "npm:~2.0.0", "chalk": "*",
+				"prettier": "~3.0.0",
 				"@typescript/native": "npm:typescript@^7.0.0", "typescript": "npm:@typescript/typescript6@^6.0.0",
 				"library": "workspace:*", "sibling": "^1.0.0", "a-file": "file:./a", "a-link": "link:./a",
 				"a-portal": "portal:./a", "a-patch": "patch:is-odd@npm%3A3.0.1#./odd.patch", "a-tag": "latest",
@@ -66,8 +67,12 @@ func TestLeftOutDependencies(t *testing.T) {
 		// a directory needs the execute bit to be entered
 		// nosemgrep: go.lang.correctness.permissions.file_permission.incorrect-default-permission
 		require.NoError(t, os.MkdirAll(filepath.Join(repoDir, "packages", "sibling"), 0o700))
-		writeFile(t, repoDir, "packages/sibling/package.json",
-			`{"name":"sibling","devDependencies":{"jest":"^29.0.0","chalk":"npm:chalk-next@^1.0.0"}}`)
+		writeFile(
+			t,
+			repoDir,
+			"packages/sibling/package.json",
+			`{"name":"sibling","devDependencies":{"jest":"^29.0.0","prettier":"^3.0.0","lodash":"^4.0.0","chalk":"npm:chalk-next@^1.0.0"}}`,
+		)
 		stubs := yarnStub(t, "4.18.0", "")
 
 		// when
@@ -75,7 +80,12 @@ func TestLeftOutDependencies(t *testing.T) {
 
 		// then
 		require.NoError(t, err, "script failed:\n%s", output)
-		assert.Equal(t, "up react lodash semver ms jest\n", readFile(t, stubs, "calls"))
+		assert.Equal(
+			t,
+			"up --exact lodash\nup --tilde ms prettier\nup react semver jest\n",
+			readFile(t, stubs, "calls"),
+			"an exact version stays exact and a tilde a tilde, the strictest where workspaces differ",
+		)
 		leftOut := jsUpdater.LeftOutDependencies(output)
 		assert.Len(t, leftOut, 13)
 		assert.Contains(t, leftOut, "`@typescript/native` (not declared as a plain version)")
