@@ -209,8 +209,13 @@ func (u *UpdaterRepository) ApplyUpdates(
 	nodeVersionUpdated := strings.Contains(outputStr, nodeVersionMarker+"_UPDATED=true")
 	leftOut := leftOutDependencies(outputStr)
 
-	// Return early if the upgrade script made no filesystem changes
+	// Return early if the upgrade script made no filesystem changes, which means
+	// up to date only when the package manager did not fail
+	failure := upgradeFailure(outputStr)
 	if !support.HasUncommittedChanges(ctx, repoDir) {
+		if failure != nil {
+			return nil, failure
+		}
 		logger.Infof("[javascript] No filesystem changes detected after upgrade script")
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
@@ -222,6 +227,9 @@ func (u *UpdaterRepository) ApplyUpdates(
 			"[javascript] Only cosmetic lockfile version changes detected (project version sync), skipping",
 		)
 		revertWorkingTreeChanges(ctx, repoDir)
+		if failure != nil {
+			return nil, failure
+		}
 		return nil, repositories.ErrNoUpdatesNeeded
 	}
 	logger.Infof("[javascript] Filesystem changes detected, proceeding with commit")
@@ -235,6 +243,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	commitMsg := upgradeSubject(vCtx.LatestVersion, nodeVersionUpdated)
 
 	return &repositories.LocalUpdateResult{
+		Failure:       failure,
 		BranchName:    vCtx.BranchName,
 		CommitMessage: commitMsg,
 		PRTitle:       commitMsg,
@@ -619,7 +628,7 @@ func writeNpmMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString("        echo \"Running npm update...\"\n")
 	sb.WriteString(
 		"        npm update 2>&1 || " +
-			"echo \"WARNING: npm update had some errors (continuing anyway)\"\n",
+			"echo \"WARNING: npm update failed, npm install decides whether the upgrade holds\"\n",
 	)
 	sb.WriteString(`        NPM_INSTALL_LOG="$NPM_SNAPSHOT_DIR/npm-install.log"
         if npm install > "$NPM_INSTALL_LOG" 2>&1; then

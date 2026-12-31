@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed `autoupdate run` and `autoupdate .` reporting a JavaScript project as already up to date when its package manager had failed: the warnings of the upgrade script and the end of its output now reach the log, and the repository counts as failed; when something else moved, such as the Node.js version, `autoupdate run` still opens the pull request'
+time: '2026-12-31T22:15:14.273664919Z'

@@ -186,6 +186,13 @@ func executeLocalUpgrade(
 	nodeVersionUpdated := strings.Contains(outputStr, "NODE_VERSION_UPDATED=true")
 	leftOut := leftOutDependencies(outputStr)
 
+	// A failed upgrade that changed nothing is not an up-to-date checkout.
+	if failure := upgradeFailure(outputStr); failure != nil &&
+		(!support.HasUncommittedChanges(ctx, repoDir) || hasOnlyLockfileVersionChanges(ctx, repoDir)) {
+		revertWorkingTreeChanges(ctx, repoDir)
+		return nil, failure
+	}
+
 	// Skip when the only change is a cosmetic lockfile version sync.
 	if hasOnlyLockfileVersionChanges(ctx, repoDir) {
 		logger.Infof(
