@@ -41,6 +41,8 @@ type LocalResult struct {
 	BranchName         string
 	PackageManager     string
 	Output             string
+	// LeftOut names the dependencies the run did not raise, each with the reason.
+	LeftOut []string
 }
 
 // RunLocalUpgrade runs the JavaScript dependency upgrade directly in a local
@@ -182,6 +184,7 @@ func executeLocalUpgrade(
 	}
 
 	nodeVersionUpdated := strings.Contains(outputStr, "NODE_VERSION_UPDATED=true")
+	leftOut := leftOutDependencies(outputStr)
 
 	// Skip when the only change is a cosmetic lockfile version sync.
 	if hasOnlyLockfileVersionChanges(ctx, repoDir) {
@@ -230,6 +233,7 @@ func executeLocalUpgrade(
 		BranchName:         vCtx.BranchName,
 		PackageManager:     pkgMgr,
 		Output:             outputStr,
+		LeftOut:            leftOut,
 	}, nil
 }
 

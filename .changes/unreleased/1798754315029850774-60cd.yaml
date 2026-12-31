@@ -1,0 +1,3 @@
+kind: 'Fixed'
+body: 'fixed the JavaScript updater upgrading nothing when one dependency could not be raised: with Yarn Berry, an alias such as `npm:typescript@^7.0.0`, a `workspace:`, a path, a patch, a git address or a tag now stays as declared instead of ending the upgrade or being replaced by the registry package of the same name; with Yarn and pnpm, a package the registry does not resolve no longer stops the others; an exact version stays exact and a `~` range stays one with Yarn Berry; the log and the pull request name what was left out'
+time: '2026-12-31T21:58:35.02941301Z'

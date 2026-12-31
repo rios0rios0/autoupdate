@@ -91,6 +91,9 @@ type localPRInfo struct {
 	// Migrations are the newer majors the Go upgrade could not reach, each with
 	// what the run did about it. Empty for every other language.
 	Migrations []goRepo.MigrationPrepared
+	// LeftOut names the JavaScript dependencies the upgrade did not raise, each
+	// with the reason. Empty for every other language.
+	LeftOut []string
 }
 
 // LocalCommand handles the standalone local mode: upgrades dependencies in
@@ -541,6 +544,7 @@ func runJSLocalUpgrade(
 		PackageManager: result.PackageManager,
 		ProjectType:    langEntities.LanguageNode,
 		HasChanges:     result.HasChanges,
+		LeftOut:        result.LeftOut,
 	}, nil
 }
 
@@ -655,7 +659,7 @@ func prContentGenerators() map[langEntities.Language]prContentGenerator {
 				)
 			}
 			desc := jsRepo.GeneratePRDescription(
-				info.LatestVersion, info.PackageManager, info.VersionUpdated,
+				info.LatestVersion, info.PackageManager, info.VersionUpdated, info.LeftOut,
 			)
 			return title, desc
 		},

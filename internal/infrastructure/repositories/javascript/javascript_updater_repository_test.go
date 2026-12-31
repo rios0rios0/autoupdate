@@ -845,7 +845,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := true
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "## Summary")
@@ -866,7 +866,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := false
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "## Summary")
@@ -884,7 +884,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := false
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "`pnpm update`")
@@ -901,7 +901,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := false
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "yarn upgrade")
@@ -918,7 +918,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := false
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "npm update")
@@ -933,7 +933,7 @@ func TestGeneratePRDescription(t *testing.T) {
 		versionUpdated := true
 
 		// when
-		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated)
+		desc := jsUpdater.GeneratePRDescription(nodeVersion, pkgMgr, versionUpdated, nil)
 
 		// then
 		assert.Contains(t, desc, "Verify build passes")
@@ -1538,9 +1538,9 @@ func TestJSMajorMode(t *testing.T) {
 		script := jsUpdater.BuildBatchJSScript(true)
 
 		// then
-		assert.Contains(t, script, "pnpm update --latest")
-		assert.Contains(t, script, "yarn upgrade --latest") // Classic
-		assert.Contains(t, script, "yarn up '*'")           // Berry
+		assert.Contains(t, script, "node - pnpm <<")
+		assert.Contains(t, script, "node - classic <<")
+		assert.Contains(t, script, "node - berry <<")
 		assert.Contains(t, script, "npx --yes npm-check-updates -u")
 	})
 
@@ -1598,7 +1598,7 @@ func TestRunLanguageUpgradeScriptMajorMode(t *testing.T) { //nolint:paralleltest
 		{
 			name:       "should raise the ranges with pnpm update --latest when majors are allowed",
 			allowMajor: true,
-			contains:   "pnpm update --latest",
+			contains:   "Running pnpm update --latest...",
 		},
 		{
 			name:       "should keep pnpm update inside the declared ranges when majors are refused",

@@ -152,9 +152,11 @@ func cloneAndUpgrade(
 	}
 
 	return support.UpgradeOutcome{
-		Pushed:      result.HasChanges,
-		Title:       upgradeSubject(vCtx.LatestVersion, result.NodeVersionUpdated),
-		Description: GeneratePRDescription(vCtx.LatestVersion, pkgMgr, result.NodeVersionUpdated),
+		Pushed: result.HasChanges,
+		Title:  upgradeSubject(vCtx.LatestVersion, result.NodeVersionUpdated),
+		Description: GeneratePRDescription(
+			vCtx.LatestVersion, pkgMgr, result.NodeVersionUpdated, leftOutDependencies(result.Output),
+		),
 	}, nil
 }
 
@@ -205,6 +207,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 	}
 
 	nodeVersionUpdated := strings.Contains(outputStr, nodeVersionMarker+"_UPDATED=true")
+	leftOut := leftOutDependencies(outputStr)
 
 	// Return early if the upgrade script made no filesystem changes
 	if !support.HasUncommittedChanges(ctx, repoDir) {
@@ -235,7 +238,7 @@ func (u *UpdaterRepository) ApplyUpdates(
 		BranchName:    vCtx.BranchName,
 		CommitMessage: commitMsg,
 		PRTitle:       commitMsg,
-		PRDescription: GeneratePRDescription(vCtx.LatestVersion, pkgMgr, nodeVersionUpdated),
+		PRDescription: GeneratePRDescription(vCtx.LatestVersion, pkgMgr, nodeVersionUpdated, leftOut),
 	}, nil
 }
 
@@ -480,6 +483,7 @@ func writeGitAuth(sb *strings.Builder, params upgradeParams) {
 //   - pnpm: `--latest` ignores the declared range and writes the newest.
 //   - yarn: Berry's `up` and Classic's `upgrade --latest` differ, and nothing
 //     here knows which is installed, so the script asks at run time.
+//     raise_ranges.js runs both, and pnpm, leaving out what they cannot raise.
 //   - npm: `npm-check-updates` is the conventional answer. It is fetched with
 //     `npx --yes`, and a failure degrades to the plain `npm update` below rather
 //     than aborting -- an offline runner should still get the safe upgrade.
@@ -545,10 +549,7 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString("case \"$PACKAGE_MANAGER\" in\n")
 	sb.WriteString("    pnpm)\n")
 	sb.WriteString("        echo \"Running pnpm update --latest...\"\n")
-	sb.WriteString(
-		"        pnpm update --latest 2>&1 || " +
-			"echo \"WARNING: pnpm update --latest had some errors (continuing anyway)\"\n",
-	)
+	sb.WriteString(raiseRangesCommand(pkgMgrPnpm))
 	sb.WriteString("        ;;\n")
 	sb.WriteString("    yarn)\n")
 	// Berry replaced `upgrade` with `up`, and only Classic understands --latest,
@@ -557,16 +558,10 @@ func writeJSMajorUpgradeCommands(sb *strings.Builder) {
 	sb.WriteString("        YARN_MAJOR=\"$(yarn --version 2>/dev/null | cut -d. -f1)\"\n")
 	sb.WriteString("        if [ \"$YARN_MAJOR\" = \"1\" ]; then\n")
 	sb.WriteString("            echo \"Running yarn upgrade --latest...\"\n")
-	sb.WriteString(
-		"            yarn upgrade --latest 2>&1 || " +
-			"echo \"WARNING: yarn upgrade --latest had some errors (continuing anyway)\"\n",
-	)
+	sb.WriteString(raiseRangesCommand("classic"))
 	sb.WriteString("        else\n")
-	sb.WriteString("            echo \"Running yarn up '*'...\"\n")
-	sb.WriteString(
-		"            yarn up '*' 2>&1 || " +
-			"echo \"WARNING: yarn up had some errors (continuing anyway)\"\n",
-	)
+	sb.WriteString("            echo \"Running yarn up...\"\n")
+	sb.WriteString(raiseRangesCommand("berry"))
 	sb.WriteString("        fi\n")
 	sb.WriteString("        ;;\n")
 	sb.WriteString("    *)\n")
@@ -725,8 +720,9 @@ func buildEnv(params upgradeParams, repoDir string) []string {
 
 // GeneratePRDescription builds a markdown PR description for a JavaScript
 // dependency upgrade. Exported so that the local-mode CLI handler can
-// reuse the same description format.
-func GeneratePRDescription(nodeVersion, pkgMgr string, nodeVersionUpdated bool) string {
+// reuse the same description format. leftOut names the dependencies the run did
+// not raise, each with the reason.
+func GeneratePRDescription(nodeVersion, pkgMgr string, nodeVersionUpdated bool, leftOut []string) string {
 	var sb strings.Builder
 	sb.WriteString("## Summary\n\n")
 	if nodeVersionUpdated {
@@ -750,6 +746,13 @@ func GeneratePRDescription(nodeVersion, pkgMgr string, nodeVersionUpdated bool) 
 		sb.WriteString("- Ran `yarn upgrade` to update all dependencies\n")
 	default:
 		sb.WriteString("- Ran `npm update` to update all dependencies\n")
+	}
+
+	if len(leftOut) > 0 {
+		sb.WriteString("\n### Left out\n\nThese dependencies stay at the range they declare:\n\n")
+		for _, dependency := range leftOut {
+			sb.WriteString("- " + dependency + "\n")
+		}
 	}
 
 	sb.WriteString("\n### Review Checklist\n\n")

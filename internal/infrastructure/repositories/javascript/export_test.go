@@ -200,3 +200,8 @@ func ResolveLockfile(name string, lock []byte, dir string, declared map[string]s
 func ObservePackageChanges(ctx context.Context, repoDir string) ([]entities.DependencyChange, error) {
 	return observePackageChanges(ctx, repoDir)
 }
+
+// LeftOutDependencies is exported for testing.
+func LeftOutDependencies(output string) []string {
+	return leftOutDependencies(output)
+}
