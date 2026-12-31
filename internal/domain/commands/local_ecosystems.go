@@ -2,6 +2,7 @@ package commands
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -185,8 +186,10 @@ func (it *LocalCommand) rehearseEveryEcosystem(
 // The dedicated upgrade runs first and commits and pushes on that branch as it always has;
 // the other updaters then run on top of it with the snapshot isolation `autoupdate run`
 // gives them, so a failing one costs only its own changes, and what they changed becomes a
-// second commit. The operator's uncommitted work is parked for the whole run and put back
-// on the branch the run started from, exactly as a dedicated upgrade alone would.
+// second commit. A package manager that failed in the dedicated upgrade (localPRInfo.Failure)
+// stops none of this: the run returns it at its end. The operator's uncommitted work is
+// parked for the whole run and put back on the branch the run started from, exactly as a
+// dedicated upgrade alone would.
 func (it *LocalCommand) upgradeEveryEcosystem(
 	ctx context.Context,
 	repoDir string,
@@ -224,22 +227,28 @@ func (it *LocalCommand) upgradeEveryEcosystem(
 		defer restoreOperatorWork(stashCtx, repo.DefaultBranch)
 	}
 
-	var applied []appliedUpdaterResult
+	var (
+		applied []appliedUpdaterResult
+		failure error
+	)
 	if primary.handler != nil {
-		dedicated, dedicatedErr := it.runDedicatedOnBranch(
+		opts.branchName = branchName
+		info, dedicatedErr := primary.handler(
 			ctx,
 			repoDir,
-			remote,
+			remote.ProviderType,
 			tokens,
 			repo,
 			opts,
-			primary,
-			branchName,
+			it.providerRegistry,
 		)
 		if dedicatedErr != nil {
 			return dedicatedErr
 		}
-		applied = append(applied, dedicated...)
+		applied, failure = dedicatedResult(primary, info), info.Failure
+		if failure != nil {
+			logger.Errorf("[%s] Going on with the other ecosystems although this failed: %v", primary.updater, failure)
+		}
 	}
 
 	// Opened after the dedicated upgrade, which committed through a context of its own.
@@ -259,42 +268,27 @@ func (it *LocalCommand) upgradeEveryEcosystem(
 	applied = append(applied, othersApplied...)
 
 	if len(applied) == 0 {
-		logger.Info("No dependency changes detected, nothing to do.")
-		return nil
+		return nothingChanged(failure)
 	}
 
-	return it.openPullRequest(ctx, remote.ProviderType, tokens, repo, branchName,
-		buildAggregatePRTitle(applied), buildAggregatePRDescription(applied))
+	return errors.Join(failure, it.openPullRequest(ctx, remote.ProviderType, tokens, repo, branchName,
+		buildAggregatePRTitle(applied), buildAggregatePRDescription(applied)))
 }
 
-// runDedicatedOnBranch runs the dedicated upgrade on the run's branch, and returns what it
-// contributes to the pull request: nothing when it changed nothing.
-func (it *LocalCommand) runDedicatedOnBranch(
-	ctx context.Context,
-	repoDir string,
-	remote *remoteInfo,
-	tokens localTokens,
-	repo entities.Repository,
-	opts LocalOptions,
-	primary primaryUpgrade,
-	branchName string,
-) ([]appliedUpdaterResult, error) {
-	opts.branchName = branchName
-	info, err := primary.handler(ctx, repoDir, remote.ProviderType, tokens, repo, opts, it.providerRegistry)
-	if err != nil {
-		return nil, err
-	}
+// dedicatedResult is what the dedicated upgrade contributes to the pull request: nothing
+// when it changed nothing.
+func dedicatedResult(primary primaryUpgrade, info *localPRInfo) []appliedUpdaterResult {
 	if !info.HasChanges {
-		return nil, nil
+		return nil
 	}
 
 	title, description := generatePRContent(info)
 	return []appliedUpdaterResult{{name: primary.updater, result: &repositories.LocalUpdateResult{
-		BranchName:    branchName,
+		BranchName:    info.BranchName,
 		CommitMessage: title,
 		PRTitle:       title,
 		PRDescription: description,
-	}}}, nil
+	}}}
 }
 
 // applyOtherEcosystems runs the clone-based updaters on the run's branch, isolating each
@@ -322,7 +316,7 @@ func applyOtherEcosystems(
 	// package-manager caches, which support.ScriptEnv leaves in place without one.
 	applied, failures := runUpdatersOnBranch(ctx, snapshots, "", nil, others, provider, repo)
 	if len(failures) > 0 {
-		logger.Warnf("%d updater(s) failed on %s; their partial changes were discarded", len(failures), repoDir)
+		logger.Warnf("%d updater(s) failed on %s, wholly or in part: see the errors above", len(failures), repoDir)
 	}
 
 	if len(applied) == 0 {

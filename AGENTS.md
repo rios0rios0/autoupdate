@@ -241,7 +241,10 @@ repository (`internal/domain/commands/local_ecosystems.go`):
   (each dedicated upgrade's `LocalUpgradeOptions.BranchName`); the others then run through the
   batch helper `runUpdatersOnBranch`, and `FlattenOnto` folds their snapshots into a second commit,
   pushed through `LocalGitContext.StageCommitAndPush` and therefore signed with the operator's git
-  configuration. The aggregate title and description builders name every contributor.
+  configuration. The aggregate title and description builders name every contributor. A dedicated
+  upgrade that returns an error ends the run; one that sets `localPRInfo.Failure`, as the JavaScript
+  one does when its package manager failed, does not: the others still run, the pull request is
+  opened for what changed, and the run returns the failure at its end.
 - **The operator's work.** The run stashes uncommitted work once, before the dedicated upgrade, so
   that upgrade's own `PrepareBranch` finds a clean tree and stays on the branch; the work is put
   back on the starting branch at the end, as `PrepareBranch` does when it stashed.

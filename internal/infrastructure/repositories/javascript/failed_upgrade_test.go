@@ -90,6 +90,54 @@ func TestApplyUpdatesFailedUpgrade(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // overrides the package-level local runner
+func TestExecuteLocalUpgradeFailedUpgrade(t *testing.T) {
+	const (
+		refused   = "error This project's package.json defines \"packageManager\": \"yarn@4.18.0\"\n"
+		yarnFails = refused + "WARNING: yarn upgrade --latest had some errors (continuing anyway)\n"
+	)
+
+	t.Run("should report the failure and no change when only the package manager failed", func(t *testing.T) {
+		// given
+		repoDir := committedProject(t)
+		defer jsUpdater.SetLocalCmdRunner(repositorydoubles.NewSpyScriptRunner(yarnFails))()
+
+		// when
+		result, err := jsUpdater.ExecuteLocalUpgrade(
+			t.Context(),
+			repoDir,
+			&jsUpdater.VersionContext{BranchName: upgradeBranch},
+			"yarn",
+			jsUpdater.LocalUpgradeOptions{},
+		)
+
+		// then
+		require.NoError(t, err)
+		assert.False(t, result.HasChanges)
+		require.ErrorContains(t, result.Failure, refused)
+	})
+
+	t.Run("should report no failure when the package manager only had nothing to do", func(t *testing.T) {
+		// given
+		repoDir := committedProject(t)
+		defer jsUpdater.SetLocalCmdRunner(repositorydoubles.NewSpyScriptRunner("Done.\n"))()
+
+		// when
+		result, err := jsUpdater.ExecuteLocalUpgrade(
+			t.Context(),
+			repoDir,
+			&jsUpdater.VersionContext{BranchName: upgradeBranch},
+			"yarn",
+			jsUpdater.LocalUpgradeOptions{},
+		)
+
+		// then
+		require.NoError(t, err)
+		assert.False(t, result.HasChanges)
+		assert.NoError(t, result.Failure)
+	})
+}
+
 // committedProject is a repository holding one committed npm project.
 func committedProject(t *testing.T) string {
 	t.Helper()

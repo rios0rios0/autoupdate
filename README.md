@@ -1039,7 +1039,9 @@ does there.
 When a dedicated upgrade and other ecosystems both apply, the dedicated upgrade commits first and
 the others follow as a second commit on the same branch. An updater that fails costs only its own
 changes; the others are kept, and files git ignores (caches, build output, an `.env`) are never
-touched. A pull request already open from today's branch makes the run stop, as in batch mode.
+touched. When the package manager of a JavaScript project fails, the run still opens the pull
+request for everything else that changed, and then exits non-zero. A pull request already open from
+today's branch makes the run stop, as in batch mode.
 
 > The `local` subcommand was removed in `1.0.0`. `autoupdate local` still works, hidden and
 > deprecated, so that the word is not silently read as a path -- but it warns and will go.
