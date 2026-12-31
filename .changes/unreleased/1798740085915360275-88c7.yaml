@@ -1,0 +1,3 @@
+kind: 'Changed'
+body: 'changed the image tag rule that Dockerfiles and the image pins of Terraform and Terragrunt files share to read a 12-digit build date in a tag, as in CloudNativePG''s `18.7-202612210809-standard-trixie`: a dated pin now moves to the latest build of the newest version it may take, and to a later build of its own version, instead of only to tags built in the same minute; the rest of the suffix must still match, and the changelog names two builds of one image as one dependency'
+time: '2026-12-31T18:01:25.915284941Z'

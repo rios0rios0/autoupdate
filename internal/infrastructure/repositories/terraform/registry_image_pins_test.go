@@ -371,6 +371,34 @@ func TestPlanUpgradesLeavesUnconfirmedImageReferences(t *testing.T) {
 		assert.Equal(t, "1.2.3", terraform.UpgradeTaskNewVersion(upgrades[0]))
 		assert.ElementsMatch(t, []string{"2.0.0", "2.0.0"}, heldCandidates(held))
 	})
+
+	t.Run("should honour the hold markers after a reference to a dated build", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		images := &repositorydoubles.StubImageRegistryRepository{Tags: map[string][]string{
+			"ghcr.io/cloudnative-pg/postgresql": {
+				"18.7-202612210809-standard-trixie", "18.7-202612280809-standard-trixie",
+				"19.0-202612210809-standard-trixie",
+				"17.9-202612210809-minimal-trixie", "17.9-202612280809-minimal-trixie",
+			},
+		}}
+		content := `locals {
+  held  = "ghcr.io/cloudnative-pg/postgresql:17.9-202612210809-minimal-trixie"  # autoupdate:hold
+  major = "ghcr.io/cloudnative-pg/postgresql:18.7-202612210809-standard-trixie" # autoupdate:hold-major
+}
+`
+
+		// when
+		upgrades, held := plan(t, images, content, allowMajors)
+
+		// then -- a pin held on its major still takes the rebuild of its version
+		require.Len(t, upgrades, 1)
+		assert.Equal(t, "18.7-202612280809-standard-trixie", terraform.UpgradeTaskNewVersion(upgrades[0]))
+		assert.ElementsMatch(t, []string{
+			"17.9-202612280809-minimal-trixie", "19.0-202612210809-standard-trixie",
+		}, heldCandidates(held))
+	})
 }
 
 func TestApplyRegistryImageUpgrade(t *testing.T) {

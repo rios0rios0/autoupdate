@@ -83,6 +83,29 @@ func TestFoldDependencyChanges(t *testing.T) {
 		}, folded)
 	})
 
+	t.Run("should fold two builds of one version from the older to the newer", func(t *testing.T) {
+		t.Parallel()
+
+		// given
+		image := func(from, to string) entities.DependencyChange {
+			return entities.DependencyChange{
+				Subject: entities.SubjectDockerBaseImage, Name: "postgresql", From: from, To: to,
+			}
+		}
+		changes := []entities.DependencyChange{
+			image("18.7-202612140810-standard-trixie", "18.7-202612280809-standard-trixie"),
+			image("18.7-202612070809-standard-trixie", "18.7-202612210809-standard-trixie"),
+		}
+
+		// when
+		folded := support.FoldDependencyChanges(changes)
+
+		// then
+		assert.Equal(t, []entities.DependencyChange{
+			image("18.7-202612070809-standard-trixie", "18.7-202612280809-standard-trixie"),
+		}, folded)
+	})
+
 	t.Run("should keep the first version when two cannot be compared", func(t *testing.T) {
 		t.Parallel()
 
