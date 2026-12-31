@@ -611,14 +611,19 @@ major on its own. Each ecosystem needed a different one:
 | `dart` | `pub upgrade --major-versions` | `pub upgrade` |
 | `python` (PDM) | `pdm update --unconstrained` | `pdm update` |
 | `javascript` (pnpm) | `pnpm update --latest` | `pnpm update` |
-| `javascript` (yarn) | `up '*'` / `upgrade --latest` | `yarn upgrade` |
+| `javascript` (yarn) | `up <names>` / `upgrade --latest` | `yarn upgrade` |
 | `javascript` (npm) | `npm-check-updates -u --peer` then install | `npm update` |
 | `ruby` (gems) | `~>` bounds raised around `bundle update` | `bundle update --minor` |
 | `java` | `-DallowMajorUpdates=true` | `-DallowMajorUpdates=false` |
 
 Three of those deserve a note. **yarn** is decided at run time, because Berry replaced
 `upgrade` with `up` and only Classic understands `--latest`, and nothing on the Go side
-knows which is installed. **npm** has no built-in range-raiser at all, so `npm-check-updates`
+knows which is installed. With majors allowed, `javascript/raise_ranges.js` runs yarn and pnpm: it names to
+Berry's `up` only what is declared as a plain version, because `up '*'` looks an alias, a `workspace:`, a
+path or a patch up in the registry by its local name, and then fails for the whole project or replaces
+the entry; and it runs any of the three again without a package the registry does not resolve. What it leaves
+out is printed as `JS_DEPENDENCY_LEFT_OUT=` and reaches the log and the pull request
+(`javascript/left_out.go`). **npm** has no built-in range-raiser at all, so `npm-check-updates`
 is fetched with `npx --yes` and a failure degrades to the plain `npm update` -- an offline
 runner gets a smaller upgrade rather than none. ncu ignores peer ranges unless asked, so it
 runs with `--peer` unless a `.ncurc*` file of the repository sets the `peer` option (a CLI flag would
